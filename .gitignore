@@ -1,0 +1,41 @@
+# Unreal Engine generated files (including generated plugin outputs)
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+.vs/
+.idea/
+.vscode/
+*.sln
+*.suo
+*.user
+*.VC.db
+*.VC.opendb
+*.VC.db-shm
+*.VC.db-wal
+*.pdb
+*.obj
+*.pch
+*.xcodeproj/
+*.xcworkspace/
+
+# Local build artifacts and archives
+/dist/
+/artifacts/
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
+
+# Credentials and local-only configuration
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+credentials.json
+secrets.json
+.local/
