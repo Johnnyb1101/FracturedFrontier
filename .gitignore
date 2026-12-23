@@ -6,6 +6,10 @@ Saved/
 .vs/
 .idea/
 .vscode/
+!/.vscode/
+/.vscode/*
+!/.vscode/extensions.json
+*.code-workspace
 *.sln
 *.suo
 *.user

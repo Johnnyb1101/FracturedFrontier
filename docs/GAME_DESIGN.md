@@ -33,5 +33,7 @@ Verdant Wilds (predators and exposure), Cinderwastes (heat and toxic ash), Frost
 ## Technical direction
 Unreal Engine 5, C++ for core gameplay systems and Blueprints where appropriate. Use modular, data-driven design as complexity justifies it, with testable milestones. Avoid overengineering multiplayer or logistics before the core loop works.
 
+Primary source editor: VS Code. Unreal Editor remains the asset editing and playtesting environment. Use compatible MSVC Build Tools and Windows SDK on Windows.
+
 ## Open decisions
 Engine version, actual project identifier, project path, exact first map, combat mechanics, survival variables, and initial acceptance tests remain to be agreed.
