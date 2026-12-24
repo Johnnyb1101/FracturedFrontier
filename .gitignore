@@ -11,6 +11,8 @@ Saved/
 !/.vscode/extensions.json
 *.code-workspace
 *.sln
+*.slnx
+.vsconfig
 *.suo
 *.user
 *.VC.db
