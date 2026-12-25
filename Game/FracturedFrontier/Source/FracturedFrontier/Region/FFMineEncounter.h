@@ -23,11 +23,13 @@ class UFFMineEncounter : public UActorComponent
 public:
     UFFMineEncounter();
     void Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState);
-    bool Start();
+    void SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor);
+    bool Start(bool bNight = false);
     void Strike(bool bHeavy);
     void Guard(bool bHeld);
     void Dodge();
     bool IsFighting() const { return bFighting; }
+    bool IsNightFight() const { return bFighting && bNightFight; }
     void Reset(float Health = 100.f);
     float Health() const;
     float Stamina() const;
@@ -65,6 +67,7 @@ private:
     EFFMineOutcome PendingOutcome = EFFMineOutcome::None;
     ECollisionResponse SavedCameraResponse = ECR_Ignore;
     bool bFighting = false;
+    bool bNightFight = false;
     bool bPlayerMovementDisabled = false;
     bool bOrientPlayerToMovement = true;
     float NextAttack = 0.f;

@@ -13,7 +13,8 @@ namespace FFRegionSave
     namespace
     {
         constexpr uint32 RegionMagic = 0x47524646; // FFRG
-        constexpr uint32 SchemaVersion = 3;
+        constexpr uint32 SchemaVersion = 4;
+        constexpr uint32 NightNodes = 0x3454474E; // NGT4, mine nodes plus herb 5
         constexpr uint32 MineNodes = 0x334E494D; // MIN3, home nodes plus Warden reward 6
         constexpr uint32 ValleyIronId = 0x314E5249; // IRN1, mapped to inventory node 0 in layout 1
         constexpr uint32 HomeNodes = 0x324D4954; // TIM2, ore 0/1 and timber 2/3 in layout 2
@@ -23,26 +24,31 @@ namespace FFRegionSave
         // Claims/revision, two materials in four ledgers, sword, warmth, five GUID/position pairs, CRC.
         constexpr int32 HomeBytes = CommonBytes + 8 + 32 + 17 + 4 + 5 * 40 + 4;
         // Health, life, two flags, ember ledgers, three locker counts, cache count and fixed slots.
-        constexpr int32 SnapshotBytes = HomeBytes + 8 + 2 + 16 + 12 + 1 + FFFHomestead::MaxCaches * (40 + 16 + 1);
+        constexpr int32 MineBytes = HomeBytes + 8 + 2 + 16 + 12 + 1 + FFFHomestead::MaxCaches * (40 + 16 + 1);
+        static_assert(MineBytes == 1129);
+        // Clock, herb ledgers, packed tonic and effect, rested awards, choices and text.
+        constexpr int32 SnapshotBytes = MineBytes + 8 + 16 + 4 + 4 + 2 + 1 + 1;
         static_assert(FFFHomestead::PieceCount == 5);
 
         uint32 SlotVersion(const FString& Slot)
         {
             if (Slot.StartsWith(TEXT("FF_Region_Valley"), ESearchCase::CaseSensitive)) { return 1; }
             if (Slot.StartsWith(TEXT("FF_Region_Home"), ESearchCase::CaseSensitive)) { return 2; }
+            if (Slot.StartsWith(TEXT("FF_Region_Mine"), ESearchCase::CaseSensitive)) { return 3; }
             return SchemaVersion;
         }
 
         int32 FormatBytes(uint32 Version)
         {
-            return Version == 1 ? LegacyBytes : Version == 2 ? HomeBytes : SnapshotBytes;
+            return Version == 1 ? LegacyBytes : Version == 2 ? HomeBytes : Version == 3 ? MineBytes : SnapshotBytes;
         }
 
         bool IsRegionSlot(const FString& Slot, bool bTemporaryOnly = false)
         {
             for (const FString& Root : { FString(TEXT("FF_Region_Valley")), FString(TEXT("FF_Region_Valley_Recovery")),
                 FString(TEXT("FF_Region_Home")), FString(TEXT("FF_Region_Home_Recovery")),
-                FString(TEXT("FF_Region_Mine")), FString(TEXT("FF_Region_Mine_Recovery")) })
+                FString(TEXT("FF_Region_Mine")), FString(TEXT("FF_Region_Mine_Recovery")),
+                FString(TEXT("FF_Region_Night")), FString(TEXT("FF_Region_Night_Recovery")) })
             {
                 if (!bTemporaryOnly && Slot.Equals(Root, ESearchCase::CaseSensitive))
                 {
@@ -106,27 +112,43 @@ struct FFFRegionSnapshot
     {
         const FFFInventory& Items = Value.Inventory;
         const FFFHomestead& Home = Value.Home;
-        const bool bMine = Version == FFRegionSave::SchemaVersion;
+        const bool bMine = Version >= 3;
+        const bool bNight = Version == FFRegionSave::SchemaVersion;
         if (!Home.IsValid(Items) || (!bMine && (Home.Life != 1 || Home.bFieldActive || Home.bMineCleared
             || !Home.Caches.IsEmpty() || Items.Durability != Items.GetMaxDurability())))
         {
             return false;
         }
+        if (bNight)
+        {
+            if (!Value.Progress.IsValid(Items, Home)
+                || Items.GetCount(EFFItem::Tonic, true) || Items.GetCount(EFFItem::Tonic) > 1
+                || !FMath::IsFinite(Value.TonicSeconds)
+                || !FMath::IsWithinInclusive(Value.TonicSeconds, 0.f, Value.Progress.bReadText ? 90.f : 60.f)
+                || (Value.TonicSeconds > 0.f && Items.GetTonicsUsed() != 1))
+            {
+                return false;
+            }
+        }
+        else if (Home.ClockSeconds != 60.0 || Items.Quality > 1 || Items.Proficiency != Items.Quality)
+        {
+            return false;
+        }
+        const int32 AllowedNodes = bNight ? 0x6f : bMine ? 0x4f : 0xf;
         // A single death can deposit several units. Count each remaining cache once.
         int32 MinimumRevision = static_cast<int32>(FMath::CountBits(static_cast<uint32>(Items.ClaimedNodes)))
             + Items.GetSlots(true) + Items.Proficiency + Items.bEquipped + Home.Caches.Num()
-            + Home.MineStored[0] + Home.MineStored[1];
+            + Home.MineStored[0] + Home.MineStored[1] + Items.GetTonicsUsed();
         for (const FGuid& Piece : Home.PieceIds) { MinimumRevision += Piece.IsValid(); }
         for (int32 Amount : Home.Stored) { MinimumRevision += Amount; }
         return Value.WorldId.IsValid() && Value.PlayerId.IsValid() && FMath::IsFinite(Value.Yaw)
             && FMath::IsWithinInclusive(Value.Position.X, -1300.0, bMine ? 7750.0 : 5100.0)
             && FMath::IsWithinInclusive(Value.Position.Y, -2200.0, 2200.0)
             && FMath::IsWithinInclusive(Value.Position.Z, 0.0, 500.0)
-            && FMath::IsFinite(Value.WarmthSeconds) && FMath::IsWithinInclusive(Value.WarmthSeconds, 0.f, 90.f)
+            && FMath::IsFinite(Value.VigorSeconds) && FMath::IsWithinInclusive(Value.VigorSeconds, 0.f, bNight ? 600.f : 90.f)
             && Home.bValley && Home.Owner == Value.PlayerId && Home.Position == Value.Position
-            && FMath::IsFinite(Value.Health) && Value.Health > 0.f && Value.Health <= 100.f
-            && Home.ClockSeconds == 60.0 && (Items.ClaimedNodes & ~(bMine ? 0x4f : 0xf)) == 0
-            && Items.Quality <= 1 && Items.Proficiency == Items.Quality
+            && FMath::IsFinite(Value.Health) && Value.Health > 0.f && Value.Health <= (bNight ? Value.Progress.MaxHealth() : 100.f)
+            && (Items.ClaimedNodes & ~AllowedNodes) == 0
             && !Items.GetCount(EFFItem::Sword, true) && Items.Revision >= MinimumRevision;
     }
 
@@ -152,7 +174,8 @@ struct FFFRegionSnapshot
         }
         uint8 Equipped = Items.bEquipped;
         Ar << Items.Pack[static_cast<int32>(EFFItem::Sword)] << Items.Quality << Items.Durability << Items.Proficiency;
-        Ar << Equipped << Record.WarmthSeconds;
+        // V2 and V3 warmth carries over as the exact remaining seconds of vigor.
+        Ar << Equipped << Record.VigorSeconds;
         if (Equipped > 1)
         {
             return false;
@@ -200,6 +223,20 @@ struct FFFRegionSnapshot
         return !Ar.IsError();
     }
 
+    bool TransferNight(FArchive& Ar)
+    {
+        constexpr int32 Herb = static_cast<int32>(EFFItem::Herb);
+        FFFInventory& Items = Record.Inventory;
+        Ar << Record.Home.ClockSeconds;
+        Ar << Items.Pack[Herb] << Items.Stash[Herb] << Items.External[Herb] << Record.Home.Stored[Herb];
+        Ar << Items.Pack[static_cast<int32>(EFFItem::Tonic)] << Record.TonicSeconds;
+        uint8 ReadText = Record.Progress.bReadText;
+        Ar << Record.Progress.RestedAwards << Record.Progress.Choices << ReadText;
+        if (Ar.IsError() || ReadText > 1) { return false; }
+        Record.Progress.bReadText = ReadText != 0;
+        return true;
+    }
+
     bool Transfer(FArchive& Ar, uint32 ExpectedVersion)
     {
         using namespace FFRegionSave;
@@ -207,10 +244,11 @@ struct FFFRegionSnapshot
         uint32 Magic = RegionMagic;
         uint32 Version = SchemaVersion;
         uint32 Layout = SchemaVersion;
-        uint32 Deposit = MineNodes;
+        uint32 Deposit = NightNodes;
         Ar << Magic << Version << Layout << Deposit << Record.WorldId << Record.PlayerId;
         if (Ar.IsError() || Magic != RegionMagic || Version != ExpectedVersion
-            || Layout != ExpectedVersion || Deposit != (Version == 1 ? ValleyIronId : Version == 2 ? HomeNodes : MineNodes)
+            || Layout != ExpectedVersion
+            || Deposit != (Version == 1 ? ValleyIronId : Version == 2 ? HomeNodes : Version == 3 ? MineNodes : NightNodes)
             || !Record.WorldId.IsValid() || !Record.PlayerId.IsValid())
         {
             return false;
@@ -250,7 +288,8 @@ struct FFFRegionSnapshot
                 return false;
             }
         }
-        else if (!TransferHome(Ar) || (Version == SchemaVersion && !TransferMine(Ar)))
+        else if (!TransferHome(Ar) || (Version >= 3 && !TransferMine(Ar))
+            || (Version == SchemaVersion && !TransferNight(Ar)))
         {
             return false;
         }

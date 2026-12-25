@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Homestead/FFHomestead.h"
+#include "Region/FFRegionProgress.h"
 
 class AFFPlayerState;
 
@@ -15,14 +16,16 @@ namespace FFRegionSave
         float Yaw = 0.0f;
         FFFInventory Inventory;
         FFFHomestead Home;
-        float WarmthSeconds = 0.f;
+        float VigorSeconds = 0.f;
+        float TonicSeconds = 0.f;
+        FFFRegionProgress Progress;
         float Health = 100.f;
     };
 
     enum class EResult { Missing, Success, Recovered, Protected, Invalid, WriteFailed };
 
     // Protected restores the usable generation read-only. Only Success acknowledges a write.
-    // Valley and Home slots are read-only imports. Only Mine slots accept writes.
+    // Valley, Home and Mine slots are read-only imports. Only Night slots accept writes.
     EResult Load(const FString& Slot, FRecord& Out);
     EResult Save(const FString& Slot, const FRecord& Record);
     // The caller checks the physical spawn location before adopting the saved identity.

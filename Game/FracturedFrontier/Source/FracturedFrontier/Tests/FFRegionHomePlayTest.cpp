@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Combat/FFCombatComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FracturedFrontierCharacter.h"
@@ -30,11 +31,12 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Mine_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Night_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;
         float WalkSpeed = 0.f;
         float SprintSpeed = 0.f;
+        float MaxStamina = 0.f;
         bool bFailed = false;
     };
     const auto Run = MakeShared<FRun>();
@@ -187,35 +189,56 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
     {
         Run->FirstSession = &Session;
         Run->WalkSpeed = Session.Player->GetCharacterMovement()->MaxWalkSpeed;
+        const auto* Combat = Session.Player->FindComponentByClass<UFFCombatComponent>();
+        if (!TestNotNull(TEXT("Valley player has a stamina component"), Combat))
+        {
+            Run->bFailed = true;
+            return true;
+        }
+        Run->MaxStamina = Combat->GetMaxStamina();
         TestEqual(TEXT("Home belongs to the new player"), Session.Camp->Home.Owner, Session.State->GetPersistentPlayerId());
         TestFalse(TEXT("The new valley has no foundation"), Session.Camp->Home.Has(EFFPiece::Foundation));
         return true;
     });
 
-    const FVector ExposedRidge(2700., 0., 260.);
+    const FVector Bridge(1730., 0., 96.);
+    const FVector Ridge(2700., 0., 260.);
     const FVector ShelteredPath(2700., -850., 96.);
     Move(ShelteredPath);
     Key(EKeys::LeftShift, IE_Pressed);
     Wait(TEXT("normal sprint on the sheltered path"), [Run](AFFRegionSession& Session)
     {
         Run->SprintSpeed = Session.Player->GetCharacterMovement()->MaxWalkSpeed;
-        return Run->SprintSpeed > Run->WalkSpeed && !Session.bExposed;
-    });
-    Move(ExposedRidge);
-    Wait(TEXT("wind slows an unprepared sprint"), [Run](AFFRegionSession& Session)
-    {
-        return Session.bExposed && Session.Player->GetCharacterMovement()->MaxWalkSpeed < Run->SprintSpeed;
-    });
-    Move(ShelteredPath);
-    Wait(TEXT("leaving the ridge restores sprint"), [Run](AFFRegionSession& Session)
-    {
-        return !Session.bExposed && FMath::IsNearlyEqual(Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->SprintSpeed);
+        return Run->SprintSpeed > Run->WalkSpeed;
     });
     Key(EKeys::LeftShift, IE_Released);
-    Wait(TEXT("releasing sprint restores walking"), [Run](AFFRegionSession& Session)
+    auto VerifyTravelSpeeds = [this, Run, Wait, Move, Key, Bridge, Ridge, ShelteredPath](bool bVigor)
     {
-        return FMath::IsNearlyEqual(Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->WalkSpeed);
-    });
+        const FVector Points[] = {Bridge, Ridge, ShelteredPath};
+        const TCHAR* Landmarks[] = {TEXT("bridge"), TEXT("ridge"), TEXT("sheltered path")};
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Points); ++Index)
+        {
+            const FString Step = FString::Printf(TEXT("%s %s Hearth's Vigor"), Landmarks[Index],
+                bVigor ? TEXT("with") : TEXT("without"));
+            Move(Points[Index]);
+            Wait(Step + TEXT(" walk"), [this, Run, Step, bVigor](AFFRegionSession& Session)
+            {
+                TestEqual(Step + TEXT(" has expected vigor"), Session.VigorSeconds > 0.f, bVigor);
+                TestEqual(Step + TEXT(" has normal walking speed"),
+                    Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->WalkSpeed);
+                return true;
+            });
+            Key(EKeys::LeftShift, IE_Pressed);
+            Wait(Step + TEXT(" sprint"), [this, Run, Step](AFFRegionSession& Session)
+            {
+                TestEqual(Step + TEXT(" has normal sprint speed"),
+                    Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->SprintSpeed);
+                return true;
+            });
+            Key(EKeys::LeftShift, IE_Released);
+        }
+    };
+    VerifyTravelSpeeds(false);
 
     for (const int32 SiteId : {0, 1, 2, 3})
     {
@@ -293,19 +316,21 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
     VerifyMaterials(TEXT("Home and sword consume all materials"), 0, 0, 0, 0);
 
     UsePiece(EFFPiece::Fire);
-    Wait(TEXT("rest at the fire for warmth"), [](AFFRegionSession& Session)
+    Wait(TEXT("rest at the fire for Hearth's Vigor"), [this, Run](AFFRegionSession& Session)
     {
-        return Session.WarmthSeconds > 0.f;
-    });
-    Move(ExposedRidge);
-    Wait(TEXT("warmth protects movement on the ridge"), [this, Run](AFFRegionSession& Session)
-    {
-        TestTrue(TEXT("Warmth is still active on the ridge"), Session.WarmthSeconds > 0.f);
-        TestFalse(TEXT("Warm player is not slowed on the ridge"), Session.bExposed);
-        TestEqual(TEXT("Warm player walks at normal speed"), Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->WalkSpeed);
+        if (Session.VigorSeconds <= 0.f)
+        {
+            return false;
+        }
+        TestTrue(TEXT("Rest grants ten minutes of Hearth's Vigor"), Session.VigorSeconds > 590.f && Session.VigorSeconds <= 600.f);
+        const auto* Combat = Session.Player->FindComponentByClass<UFFCombatComponent>();
+        if (TestNotNull(TEXT("Rested player has a stamina component"), Combat))
+        {
+            TestEqual(TEXT("Hearth's Vigor adds ten maximum stamina"), Combat->GetMaxStamina(), Run->MaxStamina + 10.f);
+        }
         return true;
     });
-    Move(ShelteredPath);
+    VerifyTravelSpeeds(true);
     Press(EKeys::K);
     Wait(TEXT("save and reopen the completed home"), [this, Run, Map](AFFRegionSession& Session)
     {
@@ -316,7 +341,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
         }
         TestEqual(TEXT("Saved world ID"), Run->Saved.WorldId, Session.WorldId);
         TestEqual(TEXT("Saved home owner"), Run->Saved.Home.Owner, Session.State->GetPersistentPlayerId());
-        TestTrue(TEXT("Saved warmth remains active"), Run->Saved.WarmthSeconds > 0.f);
+        TestTrue(TEXT("Saved Hearth's Vigor remains active"), Run->Saved.VigorSeconds > 0.f);
         UGameplayStatics::OpenLevel(&Session, FName(*Map));
         return true;
     });
@@ -343,8 +368,8 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Restored location"), Session.Player->GetActorLocation().Equals(Run->Saved.Position, 5.));
         TestTrue(TEXT("Restored inventory and crafting progress"), Items == Run->Saved.Inventory);
         TestTrue(TEXT("The restored sword is equipped"), Items.IsEquipped());
-        TestTrue(TEXT("Warmth continued from the save"), Session.WarmthSeconds > 0.f
-            && Session.WarmthSeconds <= Run->Saved.WarmthSeconds);
+        TestTrue(TEXT("Hearth's Vigor continued from the save"), Session.VigorSeconds > 0.f
+            && Session.VigorSeconds <= Run->Saved.VigorSeconds);
         for (int32 Index = 0; Index < FFFHomestead::PieceCount; ++Index)
         {
             const auto Piece = static_cast<EFFPiece>(Index);

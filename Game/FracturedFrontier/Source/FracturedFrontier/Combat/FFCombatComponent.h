@@ -31,7 +31,9 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
     void ConfigureEnemy() { bEnemy = true; }
-    void SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus = 0.f);
+    void SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus = 0.f,
+        float StaminaRegenMultiplier = 1.f);
+    void SetDamageBonus(float DamageBonus);
     void ResetCombat(float NewHealth = -1.f);
     bool TryAttack(bool bHeavy = false);
     bool StartGuard();
@@ -78,6 +80,7 @@ private:
     float Stamina = 100.f;
     float MaxStamina = 100.f;
     float BonusDamage = 0.f;
+    float StaminaRegenerationMultiplier = 1.f;
     float StaminaDelay = 0.f;
     float HealthDelay = 0.f;
     float ParryCooldown = 0.f;

@@ -70,8 +70,8 @@ void AFFRegionSession::UpdateMine(float DeltaSeconds)
         return;
     case EFFMineOutcome::Victory:
         Camp->Home.bMineCleared = true;
+        NotifyAward(TEXT("Warden defeated   /   Claim the mine at the teal post"), FFFRegionProgress::Victory, true);
         LogState(TEXT("Defeated Warden"));
-        Checkpoint(TEXT("Warden defeated   /   Claim the mine at the teal post"));
         return;
     case EFFMineOutcome::Retreat:
         TransitionFrame = GFrameCounter;
@@ -182,14 +182,15 @@ void AFFRegionSession::Respawn(int32 Life)
     if (!bMoved || !Camp->Restore(Home))
     {
         if (bMoved) { Player->SetActorTransform(Before, false, nullptr, ETeleportType::TeleportPhysics); }
-        Mine->Reset();
+        Mine->Reset(Progress.MaxHealth());
         Notify(TEXT("No safe return. Inventory preserved."));
         return;
     }
     State->EditInventory() = MoveTemp(Items);
-    Mine->Reset();
+    VigorSeconds = TonicSeconds = 0.f;
+    UpdatePreparation();
+    Mine->Reset(Progress.MaxHealth());
     StopAtLanding();
-    WarmthSeconds = 0.f;
     LogState(TEXT("Respawned"));
     Checkpoint(Home.Caches.IsEmpty() ? TEXT("Respawned   /   No supplies dropped")
         : TEXT("Respawned   /   Recover supplies in the mine"));
@@ -225,8 +226,8 @@ EFFInteractionResult AFFRegionSession::UseMinePiece(AFFCampPiece& Piece)
         return EFFInteractionResult::InvalidState;
     }
     Piece.SetActive(true);
+    NotifyAward(TEXT("Mine claimed   /   Anchor active   /   One ember stored here"), FFFRegionProgress::Claim, true);
     LogState(TEXT("Claimed mine"));
-    Checkpoint(TEXT("Mine claimed   /   Anchor active   /   One ember stored here"));
     return EFFInteractionResult::Success;
 }
 
@@ -241,7 +242,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
             FMath::CeilToInt(Mine->Health()), FMath::FloorToInt(Mine->Stamina()));
         View.Conditions = Mine->Cue();
         View.Hint.Reset();
-        View.Title = TEXT("WARDEN   /   Combat");
+        View.Title = Mine->IsNightFight() ? TEXT("WARDEN   /   Night") : TEXT("WARDEN   /   Day");
         View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ C ]                 Dodge");
         View.Detail = TEXT("Block just before the hit to parry. Strike while the Warden recovers.");
         View.Footer = TEXT("Leave the chamber to retreat");
@@ -251,7 +252,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
     {
         View.Conditions = P.X > 6420. && FMath::Abs(P.Y) < 380. ? TEXT("Danger   /   Lethal rockfall past red line")
             : Home.bFieldActive ? TEXT("Mine anchor active   /   Locker at post") : Home.bMineCleared ? TEXT("Mine gallery   /   Look for the teal post") : TEXT("Mine gallery   /   Gold ring marks challenge");
-        if (CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
+        if (!bSpecialties && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
     }
     if (!OpenAnchor.IsValid()) { return; }
 

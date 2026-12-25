@@ -56,13 +56,20 @@ float UFFCombatComponent::GetAttackCost(bool bHeavy) const
     return Strike(bHeavy).Cost;
 }
 
-void UFFCombatComponent::SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus)
+void UFFCombatComponent::SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus,
+    float StaminaRegenMultiplier)
 {
-    BonusDamage = FMath::Max(0.f, DamageBonus);
+    SetDamageBonus(DamageBonus);
     MaxStamina = 100.f + FMath::Max(0.f, MaxStaminaBonus);
     MaxHealth = 100.f + FMath::Max(0.f, MaxHealthBonus);
+    StaminaRegenerationMultiplier = FMath::Max(0.f, StaminaRegenMultiplier);
     Stamina = FMath::Min(Stamina, MaxStamina);
     Health = FMath::Min(Health, MaxHealth);
+}
+
+void UFFCombatComponent::SetDamageBonus(float DamageBonus)
+{
+    BonusDamage = FMath::Max(0.f, DamageBonus);
 }
 
 void UFFCombatComponent::ResetCombat(float NewHealth)
@@ -195,7 +202,7 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
     if (IsIdle())
     {
         const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
-        Stamina = FMath::Min(MaxStamina, Stamina + Rest * 26.f);
+        Stamina = FMath::Min(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
         const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
         Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
     }

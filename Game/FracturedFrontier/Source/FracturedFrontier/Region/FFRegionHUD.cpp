@@ -8,11 +8,14 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
 {
     auto Write = [](UTextBlock* Field, const FString& Text)
     {
-        if (Field->GetText().ToString() != Text)
+        if (Field && Field->GetText().ToString() != Text)
         {
             Field->SetText(FText::FromString(Text));
         }
     };
+    Write(Experience, View.Experience);
+    Write(Effects, View.Effects);
+    Write(Supplies, View.Supplies);
     Write(Objective, View.Goal);
     Write(Direction, View.Bearing);
     Write(Weather, View.Conditions);
@@ -27,7 +30,7 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
     Row(EFFItem::Ore, PackCount, StashCount, ChestCount);
     Row(EFFItem::Timber, WoodPackCount, WoodStashCount, WoodChestCount);
     const FString Sword = Items.GetQuality()
-        ? FString::Printf(TEXT("Iron %d/%d%s"), Items.GetDurability(), Items.GetMaxDurability(),
+        ? FString::Printf(TEXT("%s %d/%d%s"), Items.GetQuality() > 1 ? TEXT("Tempered") : TEXT("Iron"), Items.GetDurability(), Items.GetMaxDurability(),
             Items.IsEquipped() ? TEXT(" equipped") : TEXT(" packed"))
         : TEXT("Training sword");
     Write(Equipment, FString::Printf(TEXT("Load %d/%d   ·   %s   ·   Ember %d"), Items.GetWeight(), FFFInventory::MaxWeight,
