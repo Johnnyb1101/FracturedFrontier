@@ -30,7 +30,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Home_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Mine_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;
         float WalkSpeed = 0.f;

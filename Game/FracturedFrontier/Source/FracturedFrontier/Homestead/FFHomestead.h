@@ -26,6 +26,9 @@ struct FRACTUREDFRONTIER_API FFFHomestead
     double ClockSeconds = 60.0;
     bool bFieldActive = false;
     bool bValley = false;
+    // In the valley the mine claim activates the field anchor and opens the locker.
+    bool bMineCleared = false;
+    int32 MineStored[4] = {};
     FVector Position = FVector(-3100, 0, 100);
     FGuid PieceIds[PieceCount] = {};
     FVector Locations[PieceCount] = {};
@@ -46,6 +49,8 @@ struct FRACTUREDFRONTIER_API FFFHomestead
     FText TryBuild(FFFInventory& Inventory, EFFPiece Piece, FVector Location, int32 Revision);
     FText TryDismantle(FFFInventory& Inventory, EFFPiece Piece, int32 Revision);
     FText TryStore(FFFInventory& Inventory, EFFItem Item, bool bDeposit, int32 Revision);
+    FText TryClaimMine(FFFInventory& Inventory, int32 Revision);
+    FText TryMineStore(FFFInventory& Inventory, EFFItem Item, bool bDeposit, int32 Revision);
     FText TryDeath(FFFInventory& Inventory, int32 ExpectedLife, FVector Location);
     FText TryRecover(FFFInventory& Inventory, FGuid Id, int32 Revision);
 

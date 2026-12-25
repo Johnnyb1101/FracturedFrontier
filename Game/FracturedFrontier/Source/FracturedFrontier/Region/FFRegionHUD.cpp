@@ -26,8 +26,12 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
     };
     Row(EFFItem::Ore, PackCount, StashCount, ChestCount);
     Row(EFFItem::Timber, WoodPackCount, WoodStashCount, WoodChestCount);
-    Write(Equipment, FString::Printf(TEXT("Load   %d / %d     ·     %s"), Items.GetWeight(), FFFInventory::MaxWeight,
-        Items.IsEquipped() ? TEXT("Iron sword equipped") : Items.GetQuality() ? TEXT("Iron sword in pack") : TEXT("Training sword")));
+    const FString Sword = Items.GetQuality()
+        ? FString::Printf(TEXT("Iron %d/%d%s"), Items.GetDurability(), Items.GetMaxDurability(),
+            Items.IsEquipped() ? TEXT(" equipped") : TEXT(" packed"))
+        : TEXT("Training sword");
+    Write(Equipment, FString::Printf(TEXT("Load %d/%d   ·   %s   ·   Ember %d"), Items.GetWeight(), FFFInventory::MaxWeight,
+        *Sword, Items.GetCount(EFFItem::Ember)));
     ForgePanel->SetVisibility(View.Title.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     if (!View.Title.IsEmpty())
     {

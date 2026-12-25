@@ -1,0 +1,396 @@
+#include "Region/FFMineEncounter.h"
+
+#include "Combat/FFCombatComponent.h"
+#include "Combat/FFDuelPresentation.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "FracturedFrontierCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Controller.h"
+#include "Player/FFPlayerState.h"
+#include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+    constexpr float AttackPause = .42f;
+    constexpr float EnemySpeed = 220.f;
+    constexpr double EnemyStartX = 5880.;
+    constexpr double WestExitX = 4500.;
+    constexpr double EastExitX = 6800.;
+    constexpr double GalleryHalfWidth = 1060.;
+
+    UFFCombatComponent* EquipCombat(ACharacter& Fighter, bool bEnemy)
+    {
+        auto* Combat = NewObject<UFFCombatComponent>(&Fighter, NAME_None, RF_Transient);
+        if (bEnemy)
+        {
+            Combat->ConfigureEnemy();
+        }
+        Combat->RegisterComponent();
+        return Combat;
+    }
+
+    UFFDuelPresentation* ShowCombat(ACharacter& Fighter, UFFCombatComponent* Combat, bool bEnemy)
+    {
+        auto* Presentation = NewObject<UFFDuelPresentation>(&Fighter, NAME_None, RF_Transient);
+        Presentation->RegisterComponent();
+        Presentation->Initialize(Combat, bEnemy);
+        return Presentation;
+    }
+
+    bool IsOutsideGallery(const FVector& Position)
+    {
+        return Position.X < WestExitX || Position.X > EastExitX || FMath::Abs(Position.Y) > GalleryHalfWidth;
+    }
+}
+
+UFFMineEncounter::UFFMineEncounter()
+{
+    static ConstructorHelpers::FClassFinder<ACharacter> Duelist(TEXT("/Game/FracturedFrontier/Combat/BP_FFDuelist"));
+    OpponentClass = Duelist.Class;
+}
+
+void UFFMineEncounter::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState)
+{
+    Player = &LocalPlayer;
+    State = &LocalState;
+    PlayerCombat = EquipCombat(LocalPlayer, false);
+    PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnCombatResult);
+    LocalPlayer.GetCharacterMovement()->AddTickPrerequisiteActor(GetOwner());
+}
+
+void UFFMineEncounter::EndPlay(const EEndPlayReason::Type Reason)
+{
+    Reset();
+    if (Player.IsValid())
+    {
+        Player->GetCharacterMovement()->RemoveTickPrerequisiteActor(GetOwner());
+    }
+    if (IsValid(PlayerCombat))
+    {
+        PlayerCombat->OnCombatResult.RemoveAll(this);
+        PlayerCombat->DestroyComponent();
+    }
+    Super::EndPlay(Reason);
+}
+
+bool UFFMineEncounter::Start()
+{
+    if (bFighting || PendingOutcome != EFFMineOutcome::None || !Player.IsValid() || !State.IsValid()
+        || !State->HasAuthority() || !IsValid(PlayerCombat) || !PlayerCombat->IsAlive() || !OpponentClass
+        || !Player->GetCharacterMovement()->IsMovingOnGround())
+    {
+        return false;
+    }
+
+    ClearEnemy();
+    FHitResult Floor;
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(FFMineEnemyFloor), false, Player.Get());
+    if (!GetWorld()->LineTraceSingleByChannel(Floor, FVector(EnemyStartX, 0., 240.), FVector(EnemyStartX, 0., -40.),
+            ECC_Pawn, Query) || Floor.ImpactNormal.Z < .9)
+    {
+        return false;
+    }
+    const auto* Defaults = OpponentClass->GetDefaultObject<ACharacter>();
+    const double HalfHeight = Defaults->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const FVector Spawn = Floor.ImpactPoint + FVector(0., 0., HalfHeight + 2.);
+    const FRotator Facing(0., (Player->GetActorLocation() - Spawn).Rotation().Yaw, 0.);
+    FActorSpawnParameters Params;
+    Params.Owner = GetOwner();
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
+    Enemy = GetWorld()->SpawnActor<ACharacter>(OpponentClass, Spawn, Facing, Params);
+    if (!Enemy.IsValid())
+    {
+        return false;
+    }
+
+    Enemy->SpawnDefaultController();
+    auto* EnemyMovement = Enemy->GetCharacterMovement();
+    EnemyMovement->MaxWalkSpeed = EnemySpeed;
+    EnemyMovement->bOrientRotationToMovement = false;
+    EnemyMovement->AddTickPrerequisiteActor(GetOwner());
+    EnemyCombat = EquipCombat(*Enemy.Get(), true);
+    ShowCombat(*Enemy.Get(), EnemyCombat, true);
+
+    auto* PlayerMovement = Player->GetCharacterMovement();
+    bOrientPlayerToMovement = PlayerMovement->bOrientRotationToMovement;
+    PlayerMovement->bOrientRotationToMovement = false;
+    SavedCameraResponse = Player->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
+    PlayerPresentation = ShowCombat(*Player.Get(), PlayerCombat, false);
+    const auto& Inventory = State->GetInventory();
+    PlayerCombat->SetBonuses(Inventory.GetDamageBonus(), 0.f);
+    PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
+    PlayerPresentation->SetPlayerSwordQuality(Inventory.IsEquipped() ? Inventory.GetQuality() : 0);
+
+    AttackCount = 0;
+    NextAttack = AttackPause;
+    bFighting = true;
+    FaceOpponent();
+    return true;
+}
+
+void UFFMineEncounter::FaceOpponent()
+{
+    const FVector ToEnemy = Enemy->GetActorLocation() - Player->GetActorLocation();
+    Player->SetActorRotation(FRotator(0., ToEnemy.Rotation().Yaw, 0.));
+}
+
+bool UFFMineEncounter::CanControlFight() const
+{
+    return bFighting && PendingOutcome == EFFMineOutcome::None && Player.IsValid() && Enemy.IsValid()
+        && IsValid(PlayerCombat) && IsValid(EnemyCombat);
+}
+
+void UFFMineEncounter::Strike(bool bHeavy)
+{
+    if (CanControlFight() && PlayerCombat->IsIdle())
+    {
+        FaceOpponent();
+        PlayerCombat->TryAttack(bHeavy);
+    }
+}
+
+void UFFMineEncounter::Guard(bool bHeld)
+{
+    if (!bHeld)
+    {
+        if (IsValid(PlayerCombat)) { PlayerCombat->StopGuard(); }
+    }
+    else if (CanControlFight() && PlayerCombat->StartGuard())
+    {
+        FaceOpponent();
+    }
+}
+
+void UFFMineEncounter::Dodge()
+{
+    if (CanControlFight())
+    {
+        FVector Direction = Player->GetPendingMovementInputVector();
+        if (Direction.IsNearlyZero())
+        {
+            Direction = Player->GetLastMovementInputVector();
+        }
+        PlayerCombat->TryDodge(Direction);
+    }
+}
+
+void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
+{
+    if (!EnemyCombat->IsIdle())
+    {
+        NextAttack = AttackPause;
+        return;
+    }
+
+    NextAttack -= DeltaSeconds;
+    const FVector Position = Enemy->GetActorLocation();
+    const FVector Target = Player->GetActorLocation();
+    const FVector ToPlayer = Target - Position;
+    const FRotator Facing(0., ToPlayer.Rotation().Yaw, 0.);
+    Enemy->SetActorRotation(Facing);
+    if (AController* Controller = Enemy->GetController())
+    {
+        Controller->SetControlRotation(Facing);
+    }
+
+    auto* Movement = Enemy->GetCharacterMovement();
+    if (ToPlayer.Size2D() > EnemyCombat->GetReach() - 12.f)
+    {
+        // Stay on the gallery floor even when the player is near an exit.
+        const FVector Inside(FMath::Clamp(Target.X, 4720., 6660.), FMath::Clamp(Target.Y, -920., 920.), Position.Z);
+        const FVector Direction = Inside - Position;
+        if (Direction.SizeSquared2D() > FMath::Square(18.))
+        {
+            Enemy->AddMovementInput(Direction.GetSafeNormal2D(), 1.f, true);
+        }
+        else
+        {
+            Movement->StopMovementImmediately();
+        }
+    }
+    else
+    {
+        Movement->StopMovementImmediately();
+        if (NextAttack <= 0.f && EnemyCombat->TryAttack(AttackCount % 3 == 1))
+        {
+            ++AttackCount;
+        }
+    }
+}
+
+void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender, EFFCombatResult Result)
+{
+    if (!bFighting || PendingOutcome != EFFMineOutcome::None || !State.IsValid())
+    {
+        return;
+    }
+
+    if (Attacker == PlayerCombat && Defender == EnemyCombat
+        && (Result == EFFCombatResult::Hit || Result == EFFCombatResult::Killed))
+    {
+        auto& Inventory = State->EditInventory();
+        Inventory.WearSword();
+        PlayerCombat->SetBonuses(Inventory.GetDamageBonus(), 0.f);
+        if (Result == EFFCombatResult::Killed)
+        {
+            PendingOutcome = EFFMineOutcome::Victory;
+        }
+    }
+    else if (Attacker == EnemyCombat && Defender == PlayerCombat && Result == EFFCombatResult::Killed)
+    {
+        PendingOutcome = EFFMineOutcome::Death;
+        // The session respawns this pawn. Keep its mesh attached while the result is queued.
+        if (IsValid(PlayerPresentation))
+        {
+            PlayerPresentation->SetComponentTickEnabled(false);
+        }
+    }
+}
+
+EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
+{
+    if (PendingOutcome != EFFMineOutcome::None)
+    {
+        // Native sword sweeps broadcast synchronously. Tear down only after the sweep returns.
+        const EFFMineOutcome Outcome = PendingOutcome;
+        PendingOutcome = EFFMineOutcome::None;
+        Finish(Outcome);
+        return Outcome;
+    }
+    if (!bFighting)
+    {
+        if (CorpseTime > 0.f)
+        {
+            CorpseTime -= DeltaSeconds;
+            if (CorpseTime <= 0.f) { ClearEnemy(); }
+        }
+        return EFFMineOutcome::None;
+    }
+    if (!CanControlFight() || !State.IsValid() || IsOutsideGallery(Player->GetActorLocation()))
+    {
+        Finish(EFFMineOutcome::Retreat);
+        return EFFMineOutcome::Retreat;
+    }
+
+    UpdateOpponent(DeltaSeconds);
+    if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
+    {
+        FaceOpponent();
+    }
+    else
+    {
+        Player->ConsumeMovementInputVector();
+        Player->StopJumping();
+    }
+    return EFFMineOutcome::None;
+}
+
+void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
+{
+    bFighting = false;
+    ClearPlayerPresentation();
+    if (Player.IsValid())
+    {
+        auto* Movement = Player->GetCharacterMovement();
+        Movement->bOrientRotationToMovement = bOrientPlayerToMovement;
+        if (Outcome == EFFMineOutcome::Death)
+        {
+            Movement->DisableMovement();
+            bPlayerMovementDisabled = true;
+        }
+        else if (IsValid(PlayerCombat))
+        {
+            PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
+        }
+    }
+
+    if (Outcome == EFFMineOutcome::Victory && Enemy.IsValid())
+    {
+        Enemy->GetCharacterMovement()->DisableMovement();
+        Enemy->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        CorpseTime = .85f;
+    }
+    else
+    {
+        ClearEnemy();
+    }
+}
+
+void UFFMineEncounter::ClearEnemy()
+{
+    if (Enemy.IsValid())
+    {
+        AController* Controller = Enemy->GetController();
+        Enemy->Destroy();
+        if (IsValid(Controller)) { Controller->Destroy(); }
+    }
+    Enemy.Reset();
+    EnemyCombat = nullptr;
+    CorpseTime = 0.f;
+}
+
+void UFFMineEncounter::ClearPlayerPresentation()
+{
+    if (IsValid(PlayerPresentation))
+    {
+        PlayerPresentation->DestroyComponent();
+        PlayerPresentation = nullptr;
+        if (Player.IsValid())
+        {
+            Player->GetMesh()->SetCollisionResponseToChannel(ECC_Camera, SavedCameraResponse);
+        }
+    }
+}
+
+void UFFMineEncounter::Reset(float NewHealth)
+{
+    if (bFighting)
+    {
+        Finish(EFFMineOutcome::Retreat);
+    }
+    ClearEnemy();
+    PendingOutcome = EFFMineOutcome::None;
+    if (IsValid(PlayerCombat)) { PlayerCombat->ResetCombat(NewHealth); }
+    if (bPlayerMovementDisabled && Player.IsValid())
+    {
+        auto* Movement = Player->GetCharacterMovement();
+        Movement->StopMovementImmediately();
+        Player->ConsumeMovementInputVector();
+        Player->StopJumping();
+        Movement->SetMovementMode(MOVE_Walking);
+    }
+    bPlayerMovementDisabled = false;
+}
+
+float UFFMineEncounter::Health() const
+{
+    return IsValid(PlayerCombat) ? PlayerCombat->GetHealth() : 100.f;
+}
+
+float UFFMineEncounter::Stamina() const
+{
+    return IsValid(PlayerCombat) ? PlayerCombat->GetStamina() : 100.f;
+}
+
+float UFFMineEncounter::EnemyHealth() const
+{
+    return IsValid(EnemyCombat) ? EnemyCombat->GetHealth() : 0.f;
+}
+
+FString UFFMineEncounter::Cue() const
+{
+    if (!bFighting || !IsValid(EnemyCombat)) { return FString(); }
+
+    switch (EnemyCombat->GetPhase())
+    {
+    case EFFCombatPhase::Windup:
+        return EnemyCombat->IsHeavyAttack() ? TEXT("Heavy swing coming") : TEXT("Swing coming");
+    case EFFCombatPhase::Recovery:
+    case EFFCombatPhase::Stagger:
+        return TEXT("Defender open");
+    default:
+        return FString();
+    }
+}

@@ -15,6 +15,7 @@
 #include "Player/FFPlayerState.h"
 #include "Region/FFRegionHUD.h"
 #include "Region/FFRegionCamp.h"
+#include "Region/FFMineEncounter.h"
 #include "Homestead/FFCampPiece.h"
 #include "Workshop/FFWorkshopSite.h"
 
@@ -33,6 +34,7 @@ namespace
 AFFRegionSession::AFFRegionSession()
 {
     PrimaryActorTick.bCanEverTick = true;
+    Mine = CreateDefaultSubobject<UFFMineEncounter>(TEXT("Mine"));
     Camp = CreateDefaultSubobject<UFFRegionCamp>(TEXT("Home"));
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Valley")));
     Sword = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CarriedSword"));
@@ -85,7 +87,13 @@ void AFFRegionSession::BeginPlay()
     HUD->AddToViewport();
     Sword->AttachToComponent(Player->GetRootComponent(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
     Camp->OnUse.BindUObject(this, &ThisClass::UsePiece);
-    Camp->Initialize(*Player.Get(), *State.Get());
+    if (!Camp->Initialize(*Player.Get(), *State.Get()))
+    {
+        UE_LOG(LogFFRegion, Error, TEXT("Could not place the mine anchor."));
+        SetActorTickEnabled(false);
+        return;
+    }
+    Mine->Initialize(*Player.Get(), *State.Get());
     for (AFFWorkshopSite* Site : Authored)
     {
         if (Site->SiteId == IronId)
@@ -103,10 +111,15 @@ void AFFRegionSession::BeginPlay()
     EnableInput(PC.Get());
     for (const FKey& Key : {EKeys::R, EKeys::V, EKeys::I, EKeys::K, EKeys::L, EKeys::J, EKeys::O,
         EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Z, EKeys::X,
-        EKeys::H, EKeys::Enter, EKeys::BackSpace, EKeys::G})
+        EKeys::H, EKeys::F, EKeys::Enter, EKeys::BackSpace, EKeys::G})
     {
         InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey);
     }
+    for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::C, EKeys::Q})
+    {
+        InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::CombatKey);
+    }
+    InputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &ThisClass::ReleaseGuard);
     bReady = true;
     Refresh();
     LogState(TEXT("Started"));
@@ -135,7 +148,10 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 
 void AFFRegionSession::QueueKey(FKey Key)
 {
-    PendingKeys.AddUnique(Key);
+    if (bReady && !Mine->IsFighting() && TransitionFrame != GFrameCounter)
+    {
+        PendingKeys.AddUnique(Key);
+    }
 }
 
 void AFFRegionSession::Tick(float DeltaSeconds)
@@ -150,7 +166,9 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     FeedbackTime = FMath::Max(0.f, FeedbackTime - DeltaSeconds);
     WarmthSeconds = FMath::Max(0.f, WarmthSeconds - DeltaSeconds);
     RefreshTime -= DeltaSeconds;
-    if ((bAtForge && !InReach(*Forge)) || (OpenChest.IsValid() && !Camp->InReach(*OpenChest.Get())))
+    UpdateMine(DeltaSeconds);
+    if ((OpenAnchor.IsValid() && !Camp->InReach(*OpenAnchor.Get()))
+        || (bAtForge && !InReach(*Forge)) || (OpenChest.IsValid() && !Camp->InReach(*OpenChest.Get())))
     {
         CloseMenu();
         Notify(TEXT("Left storage"));
@@ -184,6 +202,7 @@ void AFFRegionSession::CloseMenu()
 {
     bAtForge = false;
     OpenChest.Reset();
+    OpenAnchor.Reset();
     bBuilding = false;
     Camp->HidePreview();
     SelectedMaterial = EFFItem::Ore;
@@ -192,7 +211,7 @@ void AFFRegionSession::CloseMenu()
 
 void AFFRegionSession::HandleKey(FKey Key)
 {
-    if (!State->HasAuthority())
+    if (!State->HasAuthority() || Mine->IsFighting() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
     {
         return;
     }
@@ -200,6 +219,30 @@ void AFFRegionSession::HandleKey(FKey Key)
     if (Key == EKeys::I || (Key == EKeys::Enter && OpenChest.IsValid()))
     {
         CloseMenu();
+    }
+    else if (Key == EKeys::Enter && OpenAnchor.IsValid())
+    {
+        Travel();
+    }
+    else if (Key == EKeys::F && CanChallenge())
+    {
+        CloseMenu();
+        if (Mine->Start())
+        {
+            Camp->SetCacheInteraction(false);
+            EncounterLife = Camp->Home.Life;
+            FeedbackTime = 0.f;
+            LogState(TEXT("Challenged Warden"));
+        }
+        else
+        {
+            Notify(TEXT("Stand on the marked ground to challenge the Warden"));
+        }
+    }
+    else if (Key == EKeys::H && Player->GetActorLocation().X > 3800.)
+    {
+        CloseMenu();
+        Notify(TEXT("Build and craft only at the main base"));
     }
     else if (Key == EKeys::H)
     {
@@ -256,15 +299,23 @@ void AFFRegionSession::HandleKey(FKey Key)
     {
         Transfer(Key == EKeys::R);
     }
-    else if (bAtForge || OpenChest.IsValid())
+    else if (bAtForge || OpenChest.IsValid() || OpenAnchor.IsValid())
     {
         if (Key == EKeys::Z || Key == EKeys::X)
         {
-            SelectedMaterial = SelectedMaterial == EFFItem::Ore ? EFFItem::Timber : EFFItem::Ore;
+            constexpr EFFItem Materials[] = {EFFItem::Ore, EFFItem::Timber, EFFItem::Ember};
+            const int32 Current = SelectedMaterial == EFFItem::Ore ? 0 : SelectedMaterial == EFFItem::Timber ? 1 : 2;
+            SelectedMaterial = Materials[(Current + (Key == EKeys::X ? 1 : 2)) % 3];
         }
         else if (OpenChest.IsValid() && (Key == EKeys::One || Key == EKeys::Two))
         {
             SelectedMaterial = Key == EKeys::One ? EFFItem::Ore : EFFItem::Timber;
+        }
+        else if (bAtForge && Key == EKeys::Four && InReach(*Forge))
+        {
+            const FText Error = Items.TryCraft(EFFRecipe::Repair, false, Items.GetRevision());
+            Notify(Error.IsEmpty() ? TEXT("Sword repaired") : Error.ToString());
+            if (Error.IsEmpty()) { LogState(TEXT("Repaired")); }
         }
         else if (bAtForge && Key == EKeys::One && InReach(*Forge))
         {
@@ -286,7 +337,10 @@ void AFFRegionSession::HandleKey(FKey Key)
     }
     else if (Key == EKeys::K || Key == EKeys::J)
     {
-        Save(Key == EKeys::J);
+        if (Save(Key == EKeys::J) && Key == EKeys::K)
+        {
+            bCheckpointRecovery = false;
+        }
     }
     else if (Key == EKeys::L || Key == EKeys::O)
     {
@@ -306,7 +360,8 @@ bool AFFRegionSession::InReach(const AFFWorkshopSite& Site) const
 
 EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshopSite& Site)
 {
-    if (!bReady || &User != State.Get() || !Player.IsValid() || !User.HasAuthority()
+    if (!bReady || Mine->IsFighting() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+        || &User != State.Get() || !Player.IsValid() || !User.HasAuthority()
         || !Sites.Contains(&Site))
     {
         return EFFInteractionResult::InvalidState;
@@ -343,11 +398,12 @@ EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshop
 
 EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPiece& Piece)
 {
-    if (!bReady || &User != State.Get() || !User.HasAuthority() || !Camp->InReach(Piece))
+    if (!bReady || Mine->IsFighting() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+        || &User != State.Get() || !User.HasAuthority() || !Camp->InReach(Piece))
     {
         return EFFInteractionResult::InvalidState;
     }
-    const bool bWasOpen = OpenChest.Get() == &Piece;
+    const bool bWasOpen = OpenChest.Get() == &Piece || OpenAnchor.Get() == &Piece;
     CloseMenu();
     FeedbackTime = 0.f;
     switch (Piece.GetKind())
@@ -369,7 +425,11 @@ EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPie
         }
         break;
     case EFFPiece::Anchor:
-        Notify(TEXT("Home anchor active   /   Home marked"));
+        if (!bWasOpen) { OpenAnchor = &Piece; }
+        break;
+    case EFFPiece::FieldAnchor:
+    case EFFPiece::Cache:
+        if (!bWasOpen) { return UseMinePiece(Piece); }
         break;
     default:
         Notify(TEXT("Build a shelter on this foundation"));
@@ -381,13 +441,15 @@ EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPie
 void AFFRegionSession::Transfer(bool bDeposit)
 {
     const bool bChest = OpenChest.IsValid() && Camp->InReach(*OpenChest.Get());
-    if (!bChest && !(bAtForge && InReach(*Forge)))
+    const bool bLocker = AtLocker() && Camp->InReach(*OpenAnchor.Get());
+    if (!bChest && !bLocker && !(bAtForge && InReach(*Forge)))
     {
-        Notify(TEXT("Open the forge or home chest with E"));
+        Notify(TEXT("Open storage with E"));
         return;
     }
     FFFInventory& Items = State->EditInventory();
-    const FText Error = bChest ? Camp->Home.TryStore(Items, SelectedMaterial, bDeposit, Items.GetRevision())
+    const FText Error = bLocker ? Camp->Home.TryMineStore(Items, SelectedMaterial, bDeposit, Items.GetRevision())
+        : bChest ? Camp->Home.TryStore(Items, SelectedMaterial, bDeposit, Items.GetRevision())
         : Items.TryTransfer(SelectedMaterial, 1, bDeposit, Items.GetRevision());
     if (!Error.IsEmpty())
     {
@@ -467,6 +529,26 @@ void AFFRegionSession::DescribeRoute(FFFRegionView& View) const
             }
         }
     }
+    if (!Home.Caches.IsEmpty())
+    {
+        const auto& Cache = Home.Caches.Last();
+        const bool bRoute = P.X < 1600. && Home.Has(EFFPiece::Anchor) && Cache.bHadFieldAnchor;
+        Destination = bRoute ? Home.GetLocation(EFFPiece::Anchor) : Cache.Location;
+        View.Goal = bRoute ? TEXT("Use home anchor for recovery") : TEXT("Recover your supplies");
+    }
+    else if (P.X > 3750. || (Home.Has(EFFPiece::Anchor) && Items.IsEquipped() && !Home.bFieldActive))
+    {
+        if (!Home.bMineCleared)
+        {
+            View.Goal = TEXT("Optional   /   Face the Warden");
+            Destination = FVector(5060, 0, 0);
+        }
+        else
+        {
+            View.Goal = Home.bFieldActive ? TEXT("Mine outpost") : TEXT("Claim the mine");
+            Destination = FVector(6260, -580, 0);
+        }
+    }
     const FVector Delta = Destination - P;
     const double Angle = FRotator::NormalizeAxis(Delta.Rotation().Yaw - PC->GetControlRotation().Yaw);
     const TCHAR* Heading = FMath::Abs(Angle) < 18. ? TEXT("Ahead") : FMath::Abs(Angle) > 140.
@@ -512,10 +594,15 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
     {
         View.Title = bAtForge ? TEXT("CAMP FORGE") : TEXT("HOME CHEST");
         View.Actions = FString::Printf(TEXT("[ Z / X ]    Select    /    %s\n[ R ]         Store one\n[ V ]         Take one\n\n%s"),
-            Items.GetItem(SelectedMaterial).Name, bAtForge ? TEXT("[ 1 ]    Forge iron sword") : TEXT("[ 1 ]    Iron ore       [ 2 ]    Timber"));
+            Items.GetItem(SelectedMaterial).Name, bAtForge ? TEXT("[ 1 ]   Forge sword     [ 4 ]   Repair") : TEXT("[ 1 ]    Iron ore       [ 2 ]    Timber"));
         View.Detail = bAtForge ? Items.GetQuality() ? (Items.IsEquipped() ? TEXT("Iron sword equipped") : TEXT("Iron sword forged   /   G to equip"))
             : TEXT("Sword requires 2 iron ore and 1 timber in your pack.")
             : TEXT("Materials stored here stay separate from the forge stash.");
+        if (SelectedMaterial == EFFItem::Ember)
+        {
+            View.Detail = FString::Printf(TEXT("Embers    /    Pack %d    Forge %d    Chest %d"),
+                Items.GetCount(EFFItem::Ember), Items.GetCount(EFFItem::Ember, true), Camp->Home.GetStored(EFFItem::Ember));
+        }
         View.Footer = TEXT("[ I ]    Close storage");
     }
     else
@@ -540,6 +627,11 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
                 {
                 case EFFPiece::Chest: View.Hint = TEXT("[ E ]   Open home chest"); break;
                 case EFFPiece::Anchor: View.Hint = TEXT("[ E ]   Check home anchor"); break;
+                case EFFPiece::FieldAnchor:
+                    View.Hint = Camp->Home.bFieldActive ? TEXT("[ E ]   Mine locker and travel")
+                        : Camp->Home.bMineCleared ? TEXT("[ E ]   Claim mine and unlock anchor") : TEXT("Defeat the Warden first");
+                    break;
+                case EFFPiece::Cache: View.Hint = TEXT("[ E ]   Recover dropped supplies"); break;
                 case EFFPiece::Shelter:
                 case EFFPiece::Fire: View.Hint = TEXT("[ E ]   Rest at home"); break;
                 default: break;
@@ -555,8 +647,9 @@ void AFFRegionSession::Refresh()
     FFFRegionView View;
     DescribeRoute(View);
     DescribeMenu(View);
+    DescribeMine(View);
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
-    Sword->SetVisibility(State->GetInventory().IsEquipped());
+    Sword->SetVisibility(State->GetInventory().IsEquipped() && !Mine->IsFighting());
     HUD->Display(View, State->GetInventory(), Camp->Home);
 }
 
@@ -585,16 +678,37 @@ FString AFFRegionSession::GetSlot(bool bRecovery) const
     {
         return Slot;
     }
-    return Slot.Replace(TEXT("FF_Region_Home"), TEXT("FF_Region_Home_Recovery"));
+    return Slot.Replace(TEXT("FF_Region_Mine"), TEXT("FF_Region_Mine_Recovery"));
 }
 
-void AFFRegionSession::Save(bool bRecovery)
+namespace
 {
-    if (!State->HasAuthority() || !Player->GetCharacterMovement()->IsMovingOnGround()
+    FFRegionSave::EResult ReadJourney(const FString& SlotName, FFRegionSave::FRecord& Record, bool& bImport)
+    {
+        using FFRegionSave::EResult;
+        EResult Result = FFRegionSave::Load(SlotName, Record);
+        bImport = Result == EResult::Missing;
+        // Do not fall through a damaged, protected or unknown format to a much older journey.
+        if (bImport)
+        {
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Mine"), TEXT("FF_Region_Home")), Record);
+            if (Result == EResult::Missing)
+            {
+                Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Mine"), TEXT("FF_Region_Valley")), Record);
+            }
+        }
+        return Result;
+    }
+}
+
+bool AFFRegionSession::Save(bool bRecovery)
+{
+    if (!State->HasAuthority() || Mine->IsFighting() || RockfallTime > 0.f
+        || !Player->GetCharacterMovement()->IsMovingOnGround()
         || !IsSafePosition(Player->GetActorLocation()))
     {
         Notify(TEXT("Stand on clear ground to save"));
-        return;
+        return false;
     }
     FFRegionSave::FRecord Record;
     Record.WorldId = WorldId;
@@ -605,18 +719,15 @@ void AFFRegionSession::Save(bool bRecovery)
     Record.Home = Camp->Home;
     Record.Home.Position = Record.Position;
     Record.WarmthSeconds = WarmthSeconds;
+    Record.Health = Mine->Health();
     const FString TargetSlot = GetSlot(bRecovery);
     FFRegionSave::FRecord Source;
-    if (FFRegionSave::Load(TargetSlot, Source) == FFRegionSave::EResult::Missing)
+    bool bImport = false;
+    const auto Prior = ReadJourney(TargetSlot, Source, bImport);
+    if (Prior != FFRegionSave::EResult::Missing && (Source.WorldId != Record.WorldId || Source.PlayerId != Record.PlayerId))
     {
-        // A fresh identity must not hide an existing journey before the player imports it.
-        const auto Legacy = FFRegionSave::Load(TargetSlot.Replace(TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")), Source);
-        if (Legacy != FFRegionSave::EResult::Missing && Source.WorldId.IsValid()
-            && (Source.WorldId != Record.WorldId || Source.PlayerId != Record.PlayerId))
-        {
-            Notify(bRecovery ? TEXT("Load the original copy with O first") : TEXT("Press L to continue your original valley save first"));
-            return;
-        }
+        Notify(bRecovery ? TEXT("Load your existing copy with O first") : TEXT("Load with L first. Existing journey preserved."));
+        return false;
     }
     const auto Result = FFRegionSave::Save(TargetSlot, Record);
     switch (Result)
@@ -624,9 +735,9 @@ void AFFRegionSession::Save(bool bRecovery)
     case FFRegionSave::EResult::Success:
         Notify(bRecovery ? TEXT("Recovery copy saved") : TEXT("Journey saved"));
         LogState(bRecovery ? TEXT("Saved copy") : TEXT("Saved"));
-        break;
+        return true;
     case FFRegionSave::EResult::Protected:
-        Notify(bRecovery ? TEXT("Recovery files protected") : TEXT("Save protected. Load with L before saving a copy."));
+        Notify(bRecovery ? TEXT("Recovery files protected") : TEXT("Save protected. Use J for a copy."));
         break;
     case FFRegionSave::EResult::Invalid:
         Notify(bRecovery ? TEXT("Recovery slot unavailable. Try O to load.") : TEXT("Load with L before saving. Existing files preserved."));
@@ -635,6 +746,7 @@ void AFFRegionSession::Save(bool bRecovery)
         Notify(TEXT("Could not verify the save"));
         break;
     }
+    return false;
 }
 
 void AFFRegionSession::Load(bool bRecovery)
@@ -642,13 +754,8 @@ void AFFRegionSession::Load(bool bRecovery)
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);
-    EResult Result = FFRegionSave::Load(TargetSlot, Record);
-    const bool bImport = Result == EResult::Missing;
-    if (bImport)
-    {
-        // L and O can import their original counterparts. Never fall through an unreadable new slot.
-        Result = FFRegionSave::Load(TargetSlot.Replace(TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")), Record);
-    }
+    bool bImport = false;
+    const EResult Result = ReadJourney(TargetSlot, Record, bImport);
     if (Result != EResult::Success && Result != EResult::Recovered && Result != EResult::Protected)
     {
         Notify(Result == EResult::Missing ? TEXT("No save in this slot") : TEXT("Save unreadable or incompatible. Files preserved."));
@@ -664,7 +771,8 @@ void AFFRegionSession::Load(bool bRecovery)
     }
     const FTransform Previous = Player->GetActorTransform();
     const FRotator Facing(0.f, Record.Yaw, 0.f);
-    if (!IsSafePosition(Record.Position, true) || !Player->TeleportTo(Record.Position, Facing, false, true))
+    if (Record.Position.X > 7040. || !IsSafePosition(Record.Position, true)
+        || !Player->TeleportTo(Record.Position, Facing, false, true))
     {
         Notify(TEXT("Saved location is blocked. Journey unchanged."));
         return;
@@ -682,6 +790,10 @@ void AFFRegionSession::Load(bool bRecovery)
         Notify(TEXT("Could not restore this journey"));
         return;
     }
+    bCheckpointRecovery = bRecovery;
+    Mine->Reset(Record.Health);
+    PendingCheckpoint.Reset();
+    TransitionFrame = GFrameCounter;
     Player->GetCharacterMovement()->StopMovementImmediately();
     Player->StopJumping();
     PC->SetControlRotation(Facing);
@@ -695,7 +807,7 @@ void AFFRegionSession::Load(bool bRecovery)
     if (bImport)
     {
         Notify(bRelocate ? TEXT("Trail changed. Returned to camp with your supplies. Original preserved.")
-            : TEXT("Valley imported. Original preserved. K saves your new journey."));
+            : TEXT("Journey imported. Original preserved. K saves your new journey."));
     }
     else if (Result == EResult::Protected)
     {
@@ -707,17 +819,19 @@ void AFFRegionSession::Load(bool bRecovery)
     }
     else
     {
-        Notify(bRecovery ? TEXT("Recovery copy restored") : TEXT("Journey restored"));
+        Notify(bRecovery ? TEXT("Recovery restored   /   Checkpoints stay in this copy until K") : TEXT("Journey restored"));
     }
 }
 
 void AFFRegionSession::LogState(const TCHAR* Event) const
 {
     const auto& Items = State->GetInventory();
-    UE_LOG(LogFFRegion, Display, TEXT("%s | world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d warmth=%.1f"),
+    UE_LOG(LogFFRegion, Display, TEXT("%s | world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d warmth=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f"),
         Event, *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
         Items.GetCount(EFFItem::Ore), Items.GetCount(EFFItem::Ore, true), Items.IsClaimed(IronId),
         Items.GetCount(EFFItem::Timber), Camp->Home.GetStored(EFFItem::Ore),
         static_cast<int32>(Algo::CountIf(Camp->Home.PieceIds, [](const FGuid& Id) { return Id.IsValid(); })),
-        Items.IsEquipped(), WarmthSeconds);
+        Items.IsEquipped(), WarmthSeconds, Camp->Home.bMineCleared, Camp->Home.bFieldActive,
+        Camp->Home.MineStored[static_cast<int32>(EFFItem::Ember)], Items.GetCount(EFFItem::Ember),
+        Camp->Home.Life, Camp->Home.Caches.Num(), Items.GetDurability(), Mine->Health());
 }

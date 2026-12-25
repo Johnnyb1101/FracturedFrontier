@@ -16,12 +16,13 @@ namespace FFRegionSave
         FFFInventory Inventory;
         FFFHomestead Home;
         float WarmthSeconds = 0.f;
+        float Health = 100.f;
     };
 
     enum class EResult { Missing, Success, Recovered, Protected, Invalid, WriteFailed };
 
     // Protected restores the usable generation read-only. Only Success acknowledges a write.
-    // Valley slots import the original ore-only format. Only Home slots accept writes.
+    // Valley and Home slots are read-only imports. Only Mine slots accept writes.
     EResult Load(const FString& Slot, FRecord& Out);
     EResult Save(const FString& Slot, const FRecord& Record);
     // The caller checks the physical spawn location before adopting the saved identity.
