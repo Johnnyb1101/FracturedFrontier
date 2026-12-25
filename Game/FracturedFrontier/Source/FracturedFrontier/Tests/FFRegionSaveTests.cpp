@@ -13,8 +13,11 @@ namespace
     struct FScopedRegionSave
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Mine_") + Suffix;
-        const FString Recovery = TEXT("FF_Region_Mine_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Night_") + Suffix;
+        const FString Recovery = TEXT("FF_Region_Night_Recovery_") + Suffix;
+        const FString Mine = TEXT("FF_Region_Mine_") + Suffix;
+        const FString MineA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Mine + TEXT("_A.sav"));
+        const FString MineB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Mine + TEXT("_B.sav"));
         const FString Home = TEXT("FF_Region_Home_") + Suffix;
         const FString HomeA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Home + TEXT("_A.sav"));
         const FString HomeB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Home + TEXT("_B.sav"));
@@ -28,6 +31,7 @@ namespace
         {
             FFRegionSave::RemoveTemporary(Slot);
             FFRegionSave::RemoveTemporary(Recovery);
+            FFRegionSave::RemoveTemporary(Mine);
             FFRegionSave::RemoveTemporary(Home);
             FFRegionSave::RemoveTemporary(Legacy);
         }
@@ -83,6 +87,38 @@ namespace
             FVector Point = Index == 0 ? FVector(0, 1000, 0) : FVector::ZeroVector;
             Writer << Id << Point.X << Point.Y << Point.Z;
         }
+        uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num());
+        Writer << Checksum;
+        return Bytes;
+    }
+
+    // A claimed outpost with its original ember in the locker and one ore cache.
+    TArray<uint8> MineRegionBytes(FFRegionSave::FRecord Record, float Warmth = 90.f, float Health = 56.f)
+    {
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        uint32 Magic = 0x47524646, Version = 3, Layout = 3, Nodes = 0x334E494D;
+        uint64 Generation = 3;
+        Writer << Magic << Version << Layout << Nodes << Record.WorldId << Record.PlayerId << Generation;
+        Writer << Record.Position.X << Record.Position.Y << Record.Position.Z << Record.Yaw;
+        int32 Fields[] = {65, 3, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int32& Field : Fields) { Writer << Field; }
+        uint8 Equipped = 0;
+        Writer << Equipped << Warmth;
+        uint8 NoBuildings[5 * 40] = {};
+        Writer.Serialize(NoBuildings, sizeof(NoBuildings));
+        int32 Life = 2;
+        uint8 Cleared = 1, Claimed = 1, Count = 1;
+        Writer << Health << Life << Cleared << Claimed;
+        int32 Materials[] = {0, 0, 1, 0, 0, 0, 1};
+        for (int32& Amount : Materials) { Writer << Amount; }
+        FGuid CacheId = FGuid::NewGuid();
+        FVector Point(5000., 100., 0.);
+        Writer << Count << CacheId << Point.X << Point.Y << Point.Z;
+        int32 Ore = 2, Empty = 0;
+        Writer << Ore << Empty << Empty << Empty << Claimed;
+        uint8 Unused[12 * 57] = {};
+        Writer.Serialize(Unused, sizeof(Unused));
         uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num());
         Writer << Checksum;
         return Bytes;
@@ -165,7 +201,7 @@ bool FFFRegionInterruptedTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1129))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1165))
     {
         return false;
     }
@@ -206,14 +242,16 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1129))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1165))
     {
         return false;
     }
 
     // Future schema, layout, node mapping, claims, chest, equipment and unsupported foundation.
     // Also reject malformed mine flags, invented ember, locker stock, cache count and unused cache slots.
-    for (const int32 Offset : { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384 })
+    // V4 also rejects invalid time, herb ledgers, tonic, awards, choices and text flags.
+    for (const int32 Offset : { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384,
+        1132, 1133, 1137, 1141, 1145, 1149, 1156, 1158, 1159, 1160 })
     {
         const TArray<uint8> Changed = MutateRegionField(Second, Offset);
         TestTrue(TEXT("Install incompatible generation"), FFileHelper::SaveArrayToFile(Changed, *Fixture.B));
@@ -254,14 +292,14 @@ bool FFFRegionMigrationTest::RunTest(const FString& Parameters)
         return false;
     }
     FRecord Out;
-    TestTrue(TEXT("Mine slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
+    TestTrue(TEXT("Night slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
     TestTrue(TEXT("Import identity, pose, split ore and empty home"), Load(Fixture.Legacy, Out) == EResult::Success
         && Out.WorldId == Original.WorldId && Out.PlayerId == Original.PlayerId
         && Out.Position == Original.Position && Out.Yaw == Original.Yaw
         && Out.Inventory.IsClaimed(0) && Out.Inventory.GetRevision() == 3
         && Out.Inventory.GetCount(EFFItem::Ore) == 1 && Out.Inventory.GetCount(EFFItem::Ore, true) == 1
         && Out.Home.bValley && Out.Home.Owner == Out.PlayerId && Out.Home.Position == Out.Position
-        && !Out.Home.Has(EFFPiece::Foundation) && Out.WarmthSeconds == 0.f);
+        && !Out.Home.Has(EFFPiece::Foundation) && Out.VigorSeconds == 0.f);
     TestTrue(TEXT("Save imported progress separately"), Save(Fixture.Legacy, Out) == EResult::Protected
         && Save(Fixture.Slot, Out) == EResult::Success && RegionBytesEqual(Fixture.LegacyA, Bytes)
         && !IFileManager::Get().FileExists(*Fixture.LegacyB));
@@ -296,7 +334,7 @@ bool FFFRegionHomeImportTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Preserve v2 home, identity and warmth"), Load(Fixture.Home, Out) == EResult::Success
         && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
         && Out.Inventory.GetCount(EFFItem::Timber) == 1 && Out.Home.Has(EFFPiece::Foundation)
-        && Out.WarmthSeconds == 42.f && Out.Health == 100.f && !Out.Home.bMineCleared && !Out.Home.bFieldActive);
+        && Out.VigorSeconds == 42.f && Out.Health == 100.f && !Out.Home.bMineCleared && !Out.Home.bFieldActive);
     TestTrue(TEXT("Upgrade separately"), Save(Fixture.Home, Out) == EResult::Protected
         && Save(Fixture.Slot, Out) == EResult::Success && RegionBytesEqual(Fixture.HomeA, Original)
         && !IFileManager::Get().FileExists(*Fixture.HomeB));
@@ -304,6 +342,137 @@ bool FFFRegionHomeImportTest::RunTest(const FString& Parameters)
     const TArray<uint8> Outside = HomeRegionBytes(Record);
     TestTrue(TEXT("New bounds cannot validate old data"), FFileHelper::SaveArrayToFile(Outside, *Fixture.HomeB)
         && Load(Fixture.Home, Out) == EResult::Protected && RegionBytesEqual(Fixture.HomeB, Outside));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionMineImportTest, "FracturedFrontier.Region.Save.MineImport",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionMineImportTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    Record.Position.X = 6050.;
+    const TArray<uint8> Original = MineRegionBytes(Record);
+    if (!TestTrue(TEXT("Install frozen v3 mine"), Original.Num() == 1129
+        && IFileManager::Get().MakeDirectory(*FPaths::GetPath(Fixture.MineA), true)
+        && FFileHelper::SaveArrayToFile(Original, *Fixture.MineA)))
+    {
+        return false;
+    }
+    FRecord Out;
+    TestTrue(TEXT("Preserve mine, time remaining, health, claim and cache"), Load(Fixture.Mine, Out) == EResult::Success
+        && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
+        && Out.Health == 56.f && Out.VigorSeconds == 90.f && Out.Home.ClockSeconds == 60.
+        && Out.Home.bMineCleared && Out.Home.bFieldActive && Out.Home.MineStored[3] == 1
+        && Out.Home.Caches.Num() == 1 && Out.Home.Caches[0].Items[0] == 2
+        && Out.Progress.RestedAwards == 0 && Out.Progress.Choices == 0 && !Out.Progress.bReadText && Out.TonicSeconds == 0.f);
+    TestTrue(TEXT("Upgrade without rewriting v3"), Save(Fixture.Mine, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && RegionBytesEqual(Fixture.MineA, Original)
+        && !IFileManager::Get().FileExists(*Fixture.MineB));
+    for (const TArray<uint8>& Bad : { MineRegionBytes(Record, 91.f), MineRegionBytes(Record, 42.f, 101.f),
+        MutateRegionField(Original, 353), MutateRegionField(Original, 379) })
+    {
+        TestTrue(TEXT("Legacy limits and flags still enforced"), FFileHelper::SaveArrayToFile(Bad, *Fixture.MineB)
+            && Load(Fixture.Mine, Out) == EResult::Protected && Out.VigorSeconds == 90.f
+            && RegionBytesEqual(Fixture.MineA, Original) && RegionBytesEqual(Fixture.MineB, Bad));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionNightSaveTest, "FracturedFrontier.Region.Save.Night",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionNightSaveTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    FRecord Out;
+    FFFInventory& Items = Record.Inventory;
+    Record.Home.ClockSeconds = 239.75;
+    Record.VigorSeconds = 600.f;
+    Record.Progress.RestedAwards = 1 << 5;
+    TestTrue(TEXT("No rested bonus before gathering"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    if (!TestTrue(TEXT("Night gathering and split storage"), Items.TryGather(5, 0).IsEmpty()
+        && Items.TryTransfer(EFFItem::Herb, 1, true, Items.GetRevision()).IsEmpty()
+        && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory == Items && Out.Home.ClockSeconds == 239.75 && Out.VigorSeconds == 600.f
+        && Out.Progress.RestedAwards == (1 << 5)))
+    {
+        return false;
+    }
+    Record.Home.ClockSeconds = 240.;
+    TestTrue(TEXT("Reject unwrapped time"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Home.ClockSeconds = 0.;
+    FRecord Death = Record;
+    TestTrue(TEXT("Death preserves split herbs in stash and cache"),
+        Death.Home.TryDeath(Death.Inventory, 1, FVector(5000., 100., 0.)).IsEmpty()
+        && Save(Fixture.Recovery, Death) == EResult::Success && Load(Fixture.Recovery, Out) == EResult::Success
+        && Out.Inventory == Death.Inventory && Out.Home.Caches.Num() == 1 && Out.Home.Caches[0].Items[2] == 1);
+    TestTrue(TEXT("Brew one tonic"), Items.TryTransfer(EFFItem::Herb, 1, false, Items.GetRevision()).IsEmpty()
+        && Items.TryCraft(EFFRecipe::Brew, false, Items.GetRevision()).IsEmpty()
+        && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory == Items && Out.Inventory.GetCount(EFFItem::Tonic) == 1);
+    FRecord Stashed = Record;
+    TestTrue(TEXT("No tonic in forge storage"), Stashed.Inventory.TryTransfer(EFFItem::Tonic, 1, true,
+        Stashed.Inventory.GetRevision()).IsEmpty() && Save(Fixture.Slot, Stashed) == EResult::Invalid);
+    Record.TonicSeconds = 60.f;
+    TestTrue(TEXT("No effect before drinking"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    TestTrue(TEXT("Spent tonic and remaining seconds"), Items.TryDrink(Items.GetRevision()).IsEmpty()
+        && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory == Items && Out.TonicSeconds == 60.f);
+    Record.TonicSeconds = 90.f;
+    TestTrue(TEXT("Longer tonic requires text"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Progress.bReadText = true;
+    TestTrue(TEXT("Text and extended tonic persist"), Save(Fixture.Slot, Record) == EResult::Success
+        && Load(Fixture.Slot, Out) == EResult::Success && Out.Progress.bReadText && Out.TonicSeconds == 90.f);
+    Record.TonicSeconds = 91.f;
+    TestTrue(TEXT("Even extended effects expire"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionSpecialtySaveTest, "FracturedFrontier.Region.Save.Specialties",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionSpecialtySaveTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    FRecord Out;
+    FFFInventory& Items = Record.Inventory;
+    Record.Progress.Choices = 4; // Smithing
+    TestTrue(TEXT("Cannot spend unearned points"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Home.bMineCleared = true;
+    if (!TestTrue(TEXT("Forge sword and withdraw the claimed ember"),
+        Items.TryGather(0, 0).IsEmpty() && Items.TryGather(2, Items.GetRevision()).IsEmpty()
+        && Items.TryCraft(EFFRecipe::Forge, false, Items.GetRevision()).IsEmpty()
+        && Items.TryEquip(Items.GetRevision()).IsEmpty()
+        && Record.Home.TryClaimMine(Items, Items.GetRevision()).IsEmpty()
+        && Record.Home.TryMineStore(Items, EFFItem::Ember, false, Items.GetRevision()).IsEmpty()))
+    {
+        return false;
+    }
+    Record.Progress.RestedAwards = (1 << 7) | (1 << 8);
+    Record.Progress.Choices = 2;
+    TestTrue(TEXT("Resolve requires Reserve"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Progress.Choices = 7;
+    TestTrue(TEXT("Cannot unlock all three"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Progress.Choices = 3;
+    Record.Health = Record.Progress.MaxHealth();
+    TestTrue(TEXT("Resolve permits higher health"), Record.Health > 100.f
+        && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Health == Record.Health && Out.Progress.Choices == 3);
+    Record.Health = 100.f;
+    TestTrue(TEXT("Tempered sword requires saved Smithing"), Items.TryCraft(EFFRecipe::Temper, true, Items.GetRevision()).IsEmpty()
+        && Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.Progress.Choices = 5;
+    TestTrue(TEXT("Smithing, spent ember and rested rewards persist"),
+        Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory == Items && Out.Progress.Choices == 5 && Out.Progress.RestedAwards == Record.Progress.RestedAwards
+        && Out.Inventory.GetQuality() == 2 && Out.Inventory.GetCount(EFFItem::Ember) == 0);
     return true;
 }
 
@@ -390,10 +559,10 @@ bool FFFRegionHomeSaveTest::RunTest(const FString& Parameters)
         && Home.TryBuild(Items, EFFPiece::Anchor, FVector(0, 1500, 0), Items.GetRevision()).IsEmpty());
     TestTrue(TEXT("Forge and equip"), Items.TryCraft(EFFRecipe::Forge, false, Items.GetRevision()).IsEmpty()
         && Items.TryEquip(Items.GetRevision()).IsEmpty());
-    Record.WarmthSeconds = 72.5f;
-    TestTrue(TEXT("Equipment and warmth round trip"), Save(Fixture.Slot, Record) == EResult::Success
+    Record.VigorSeconds = 72.5f;
+    TestTrue(TEXT("Equipment and vigor round trip"), Save(Fixture.Slot, Record) == EResult::Success
         && Load(Fixture.Slot, Out) == EResult::Success && Out.Inventory == Items
-        && Out.WarmthSeconds == Record.WarmthSeconds && Out.Home.Owner == Record.PlayerId);
+        && Out.VigorSeconds == Record.VigorSeconds && Out.Home.Owner == Record.PlayerId);
     for (int32 Index = 0; Index < FFFHomestead::PieceCount; ++Index)
     {
         TestTrue(TEXT("Restored piece identity and location"), Out.Home.PieceIds[Index].IsValid()
@@ -409,10 +578,10 @@ bool FFFRegionHomeSaveTest::RunTest(const FString& Parameters)
     Bad.Home.Locations[static_cast<int32>(EFFPiece::Anchor)] = Base;
     TestTrue(TEXT("Reject overlapping pieces"), Save(Fixture.Slot, Bad) == EResult::Invalid);
     Bad = Record;
-    Bad.WarmthSeconds = 91.f;
-    TestTrue(TEXT("Reject excess warmth"), Save(Fixture.Slot, Bad) == EResult::Invalid);
+    Bad.VigorSeconds = 601.f;
+    TestTrue(TEXT("Reject excess vigor"), Save(Fixture.Slot, Bad) == EResult::Invalid);
     TestTrue(TEXT("Preserve valid home"), Load(Fixture.Slot, Out) == EResult::Success
-        && Out.Inventory == Items && Out.Home.Has(EFFPiece::Anchor) && Out.WarmthSeconds == Record.WarmthSeconds);
+        && Out.Inventory == Items && Out.Home.Has(EFFPiece::Anchor) && Out.VigorSeconds == Record.VigorSeconds);
     return true;
 }
 

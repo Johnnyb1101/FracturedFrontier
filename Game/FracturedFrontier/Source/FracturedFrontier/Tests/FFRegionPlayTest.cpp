@@ -29,8 +29,8 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
     struct FRun
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Mine_") + Suffix;
-        const FString RecoverySlot = TEXT("FF_Region_Mine_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Night_") + Suffix;
+        const FString RecoverySlot = TEXT("FF_Region_Night_Recovery_") + Suffix;
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FGuid PlayerId;
         FGuid WorldId;
@@ -152,8 +152,8 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
         {
             Authored.Add(*It);
         }
-        const int32 ExpectedIds[] = {0, 1, 2, 3, 7};
-        if (TestEqual(TEXT("The expanded layout has five authored sites"), Authored.Num(), static_cast<int32>(UE_ARRAY_COUNT(ExpectedIds)))
+        const int32 ExpectedIds[] = {0, 1, 2, 3, 5, 7};
+        if (TestEqual(TEXT("The expanded layout has six authored sites"), Authored.Num(), static_cast<int32>(UE_ARRAY_COUNT(ExpectedIds)))
             && TestTrue(TEXT("The expanded authored site set is valid"), AFFRegionSession::ValidateSites(Authored)))
         {
             Authored.Sort([](const AFFWorkshopSite& Left, const AFFWorkshopSite& Right) { return Left.SiteId < Right.SiteId; });
@@ -162,8 +162,9 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
                 TestEqual(TEXT("Expanded layout site ID"), Authored[Index]->SiteId, ExpectedIds[Index]);
             }
             TestFalse(TEXT("The expanded layout is rejected by the legacy rules"), AFFRegionSession::ValidateSites(Authored, true));
-            Authored.Swap(0, 4);
-            Authored.Swap(1, 3);
+            Authored.Swap(0, 5);
+            Authored.Swap(1, 4);
+            Authored.Swap(2, 3);
             TestTrue(TEXT("The expanded load order can be reversed"), AFFRegionSession::ValidateSites(Authored));
             Authored.Pop();
             TestFalse(TEXT("A missing site is rejected in the expanded layout"), AFFRegionSession::ValidateSites(Authored));

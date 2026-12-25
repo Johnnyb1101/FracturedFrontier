@@ -5,7 +5,11 @@
 #include "InputCoreTypes.h"
 #include "Interaction/FFInteractionTypes.h"
 #include "Homestead/FFHomestead.h"
+#include "Region/FFRegionProgress.h"
 #include "FFRegionSession.generated.h"
+
+class AFFRegionTablet;
+class UDirectionalLightComponent;
 
 class UStaticMeshComponent;
 class AFFCampPiece;
@@ -32,6 +36,7 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFNightPlayTest;
     friend class FFFMinePlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
@@ -60,6 +65,8 @@ private:
     UPROPERTY(Transient)
     TArray<TObjectPtr<AFFWorkshopSite>> Sites;
 
+    TWeakObjectPtr<UDirectionalLightComponent> Sun;
+    TWeakObjectPtr<AFFRegionTablet> Tablet;
     TWeakObjectPtr<AFFCampPiece> OpenChest;
     TWeakObjectPtr<AFFCampPiece> OpenAnchor;
     int32 EncounterLife = 0;
@@ -69,14 +76,17 @@ private:
     bool bCheckpointRecovery = false;
     EFFPiece SelectedPiece = EFFPiece::Foundation;
     EFFItem SelectedMaterial = EFFItem::Ore;
-    float WarmthSeconds = 0.f;
-    bool bExposed = false;
+    FFFRegionProgress Progress;
+    float VigorSeconds = 0.f;
+    float TonicSeconds = 0.f;
+    float LastDaylight = -1.f;
+    bool bSpecialties = false;
     bool bBuilding = false;
     TWeakObjectPtr<AFracturedFrontierCharacter> Player;
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<APlayerController> PC;
     FGuid WorldId;
-    FString Slot = TEXT("FF_Region_Mine");
+    FString Slot = TEXT("FF_Region_Night");
     FString Feedback;
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;
@@ -85,10 +95,22 @@ private:
     bool bReady = false;
 
     static bool ValidateSites(TConstArrayView<AFFWorkshopSite*> Candidates, bool bLegacy = false);
-    bool InReach(const AFFWorkshopSite& Site) const;
+    bool InReach(const AActor& Site) const;
     EFFInteractionResult UseSite(AFFPlayerState& User, AFFWorkshopSite& Site);
     EFFInteractionResult UsePiece(AFFPlayerState& User, AFFCampPiece& Piece);
-    void UpdateExposure();
+    static constexpr int32 MoonHerbId = 5;
+    EFFInteractionResult UseTablet(AFFPlayerState& User, AFFRegionTablet& Stone);
+    bool IsNight() const;
+    void InitializeDay();
+    void UpdateTime(float DeltaSeconds);
+    void RefreshSites();
+    void UpdateLighting();
+    void WaitAtFire();
+    void DrinkTonic();
+    void UpdatePreparation();
+    void NotifyAward(const FString& Message, uint16 Award, bool bCheckpoint = false);
+    void LearnSpecialty(FKey Key);
+    void DescribeProgress(FFFRegionView& View) const;
     void CloseMenu();
     void HandleKey(FKey Key);
     void DescribeRoute(FFFRegionView& View) const;

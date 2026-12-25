@@ -75,7 +75,16 @@ void UFFMineEncounter::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
-bool UFFMineEncounter::Start()
+void UFFMineEncounter::SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor)
+{
+    if (IsValid(PlayerCombat) && State.IsValid())
+    {
+        PlayerCombat->SetBonuses(State->GetInventory().GetDamageBonus(), ExtraStamina, ExtraHealth,
+            bVigor ? 1.1f : 1.f);
+    }
+}
+
+bool UFFMineEncounter::Start(bool bNight)
 {
     if (bFighting || PendingOutcome != EFFMineOutcome::None || !Player.IsValid() || !State.IsValid()
         || !State->HasAuthority() || !IsValid(PlayerCombat) || !PlayerCombat->IsAlive() || !OpponentClass
@@ -119,12 +128,13 @@ bool UFFMineEncounter::Start()
     SavedCameraResponse = Player->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
     PlayerPresentation = ShowCombat(*Player.Get(), PlayerCombat, false);
     const auto& Inventory = State->GetInventory();
-    PlayerCombat->SetBonuses(Inventory.GetDamageBonus(), 0.f);
+    PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
     PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
     PlayerPresentation->SetPlayerSwordQuality(Inventory.IsEquipped() ? Inventory.GetQuality() : 0);
 
     AttackCount = 0;
     NextAttack = AttackPause;
+    bNightFight = bNight;
     bFighting = true;
     FaceOpponent();
     return true;
@@ -213,7 +223,10 @@ void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
     else
     {
         Movement->StopMovementImmediately();
-        if (NextAttack <= 0.f && EnemyCombat->TryAttack(AttackCount % 3 == 1))
+        // The night Warden opens and closes each sequence with a heavy windup.
+        const bool bMiddleStrike = AttackCount % 3 == 1;
+        const bool bHeavy = bNightFight ? !bMiddleStrike : bMiddleStrike;
+        if (NextAttack <= 0.f && EnemyCombat->TryAttack(bHeavy))
         {
             ++AttackCount;
         }
@@ -232,7 +245,7 @@ void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatCom
     {
         auto& Inventory = State->EditInventory();
         Inventory.WearSword();
-        PlayerCombat->SetBonuses(Inventory.GetDamageBonus(), 0.f);
+        PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
         if (Result == EFFCombatResult::Killed)
         {
             PendingOutcome = EFFMineOutcome::Victory;
@@ -290,6 +303,7 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
 void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
 {
     bFighting = false;
+    bNightFight = false;
     ClearPlayerPresentation();
     if (Player.IsValid())
     {

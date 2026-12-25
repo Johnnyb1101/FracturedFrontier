@@ -9,6 +9,7 @@ class UTextBlock;
 struct FFFRegionView
 {
     FString Goal, Bearing, Conditions, Hint, Feedback;
+    FString Experience, Effects, Supplies;
     FString Title, Actions, Detail, Footer;
 };
 
@@ -22,6 +23,15 @@ public:
     void Display(const FFFRegionView& View, const struct FFFInventory& Items, const struct FFFHomestead& Home);
 
 private:
+    UPROPERTY(meta=(BindWidgetOptional))
+    TObjectPtr<UTextBlock> Experience;
+
+    UPROPERTY(meta=(BindWidgetOptional))
+    TObjectPtr<UTextBlock> Effects;
+
+    UPROPERTY(meta=(BindWidgetOptional))
+    TObjectPtr<UTextBlock> Supplies;
+
     UPROPERTY(meta=(BindWidget))
     TObjectPtr<UTextBlock> Objective;
 
