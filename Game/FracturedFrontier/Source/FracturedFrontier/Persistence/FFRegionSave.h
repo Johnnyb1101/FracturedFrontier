@@ -25,7 +25,7 @@ namespace FFRegionSave
     enum class EResult { Missing, Success, Recovered, Protected, Invalid, WriteFailed };
 
     // Protected restores the usable generation read-only. Only Success acknowledges a write.
-    // Valley, Home and Mine slots are read-only imports. Only Night slots accept writes.
+    // Valley, Home, Mine and Night slots are read-only imports. Only Boss slots accept writes.
     EResult Load(const FString& Slot, FRecord& Out);
     EResult Save(const FString& Slot, const FRecord& Record);
     // The caller checks the physical spawn location before adopting the saved identity.

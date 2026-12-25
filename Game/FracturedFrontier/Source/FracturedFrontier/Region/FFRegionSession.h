@@ -9,6 +9,7 @@
 #include "FFRegionSession.generated.h"
 
 class AFFRegionTablet;
+class UFFBossPresentation;
 class UDirectionalLightComponent;
 
 class UStaticMeshComponent;
@@ -36,6 +37,8 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFBossRecoveryTest;
+    friend class FFFBossPlayTest;
     friend class FFFNightPlayTest;
     friend class FFFRollPlayTest;
     friend class FFFMinePlayTest;
@@ -61,6 +64,9 @@ private:
     TObjectPtr<UFFMineEncounter> Mine;
 
     UPROPERTY(VisibleAnywhere, Category="Valley")
+    TObjectPtr<UFFBossPresentation> BossView;
+
+    UPROPERTY(VisibleAnywhere, Category="Valley")
     TObjectPtr<UStaticMeshComponent> Sword;
 
     UPROPERTY(Transient)
@@ -75,6 +81,12 @@ private:
     uint64 TransitionFrame = MAX_uint64;
     FString PendingCheckpoint;
     bool bCheckpointRecovery = false;
+    uint8 BossScene = 0;
+    float SceneSeconds = 0.f;
+    bool bSkipScene = false;
+    bool bBellPending = false;
+    bool bRestedBell = false;
+    bool bWaitingToLand = false;
     EFFPiece SelectedPiece = EFFPiece::Foundation;
     EFFItem SelectedMaterial = EFFItem::Ore;
     FFFRegionProgress Progress;
@@ -87,7 +99,7 @@ private:
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<APlayerController> PC;
     FGuid WorldId;
-    FString Slot = TEXT("FF_Region_Night");
+    FString Slot = TEXT("FF_Region_Boss");
     FString Feedback;
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;
@@ -127,7 +139,13 @@ private:
     void CombatKey(FKey Key);
     void ReleaseGuard();
     bool CanChallenge() const;
-    void UpdateMine(float DeltaSeconds);
+    bool AtBell() const;
+    void ChallengeBoss();
+    void BeginScene(uint8 Scene);
+    void AdvanceScene(float DeltaSeconds);
+    void CommitBell(bool bUseCopy = false);
+    void DescribeBoss(FFFRegionView& View) const;
+    void UpdateMine(float DeltaSeconds, bool bHadVigor);
     void Respawn(int32 Life);
     void Travel();
     bool FindLanding(bool bHome, FVector& Target) const;

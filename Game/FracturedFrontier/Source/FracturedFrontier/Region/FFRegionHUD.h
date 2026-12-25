@@ -4,6 +4,7 @@
 #include "FFRegionHUD.generated.h"
 
 class UCanvasPanel;
+class UBorder;
 class UTextBlock;
 
 struct FFFRegionView
@@ -11,6 +12,8 @@ struct FFFRegionView
     FString Goal, Bearing, Conditions, Hint, Feedback;
     FString Experience, Effects, Supplies;
     FString Title, Actions, Detail, Footer;
+    FString BossName;
+    float BossFraction = 0.f;
 };
 
 /** Visual layout lives in WBP_FFRegionHUD. The session supplies only display values. */
@@ -22,7 +25,30 @@ class UFFRegionHUD : public UUserWidget
 public:
     void Display(const FFFRegionView& View, const struct FFFInventory& Items, const struct FFFHomestead& Home);
 
+    void Scene(const FString& Heading, const FString& Subtitle, bool bCanSkip);
+
 private:
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UCanvasPanel> BossScenePanel;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UCanvasPanel> BossVitalPanel;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UTextBlock> BossHeading;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UTextBlock> BossSubtitle;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UTextBlock> BossSkip;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UTextBlock> BossVitalText;
+
+    UPROPERTY(meta=(BindWidget))
+    TObjectPtr<UBorder> BossVitalFill;
+
     UPROPERTY(meta=(BindWidgetOptional))
     TObjectPtr<UTextBlock> Experience;
 

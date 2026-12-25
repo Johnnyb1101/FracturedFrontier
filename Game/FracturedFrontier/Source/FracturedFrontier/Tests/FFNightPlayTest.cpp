@@ -32,7 +32,7 @@ bool FFFNightPlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Night_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Boss_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;
         int32 RevisionBeforeHerb = 0;

@@ -20,7 +20,8 @@ bool FFFHomestead::InWorld(FVector Location, bool bValley)
 {
     return !Location.ContainsNaN()
         && (bValley
-            ? FMath::IsWithinInclusive(Location.X, -1300., 7750.) && FMath::Abs(Location.Y) <= 2200.
+            ? (FMath::IsWithinInclusive(Location.X, -1300., 7750.) && FMath::Abs(Location.Y) <= 2200.)
+                || (FMath::IsWithinInclusive(Location.X, 1800., 4600.) && FMath::IsWithinInclusive(Location.Y, 2200., 5100.))
             : FMath::IsWithinInclusive(Location.X, -5600., 1450.) && FMath::Abs(Location.Y) <= 1900.);
 }
 

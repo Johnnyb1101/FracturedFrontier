@@ -306,8 +306,11 @@ bool UFFRegionCamp::HasAnchor(EFFPiece Kind) const
 bool UFFRegionCamp::CanDrop(const FVector& Point, TConstArrayView<FFFCache> Others) const
 {
     // Keep the landing, both exits and the rockfall clear. Cache markers never block pawns.
-    if (!FMath::IsWithinInclusive(Point.X, 4700., 6640.) || FMath::Abs(Point.Y) > 840. || Point.Z != 0.
-        || FVector::Dist2D(Point, MinePost) < 210. || FVector::Dist2D(Point, FVector(5860, -580, 0)) < 165.)
+    const bool bCourt = FMath::IsWithinInclusive(Point.X, 2230., 4170.)
+        && FMath::IsWithinInclusive(Point.Y, 2730., 4670.);
+    const bool bGallery = FMath::IsWithinInclusive(Point.X, 4700., 6640.) && FMath::Abs(Point.Y) <= 840.
+        && FVector::Dist2D(Point, MinePost) >= 210. && FVector::Dist2D(Point, FVector(5860, -580, 0)) >= 165.;
+    if (Point.Z != 0. || (!bCourt && !bGallery))
     {
         return false;
     }
@@ -321,14 +324,17 @@ bool UFFRegionCamp::CanDrop(const FVector& Point, TConstArrayView<FFFCache> Othe
 
 bool UFFRegionCamp::FindDrop(FVector From, FVector& Point) const
 {
-    Point = FVector(FMath::Clamp(From.X, 4700., 6640.), FMath::Clamp(From.Y, -840., 840.), 0.);
+    const bool bCourt = From.Y > 2200.;
+    const FVector Low = bCourt ? FVector(2230, 2730, 0) : FVector(4700, -840, 0);
+    const FVector High = bCourt ? FVector(4170, 4670, 0) : FVector(6640, 840, 0);
+    Point = From.BoundToBox(Low, High);
     if (CanDrop(Point, Home.Caches)) { return true; }
 
     // Pick the nearest free bay if the player died on an earlier marker or next to the post.
     double Best = TNumericLimits<double>::Max();
-    for (double X = 4700.; X <= 6640.; X += 190.)
+    for (double X = Low.X; X <= High.X; X += 190.)
     {
-        for (double Y = -800.; Y <= 800.; Y += 200.)
+        for (double Y = Low.Y + 40.; Y <= High.Y; Y += 200.)
         {
             const FVector Bay(X, Y, 0.);
             const double Distance = FVector::DistSquared2D(Bay, From);

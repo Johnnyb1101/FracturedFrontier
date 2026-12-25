@@ -13,8 +13,11 @@ namespace
     struct FScopedRegionSave
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Night_") + Suffix;
-        const FString Recovery = TEXT("FF_Region_Night_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Boss_") + Suffix;
+        const FString Recovery = TEXT("FF_Region_Boss_Recovery_") + Suffix;
+        const FString Night = TEXT("FF_Region_Night_") + Suffix;
+        const FString NightA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Night + TEXT("_A.sav"));
+        const FString NightB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Night + TEXT("_B.sav"));
         const FString Mine = TEXT("FF_Region_Mine_") + Suffix;
         const FString MineA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Mine + TEXT("_A.sav"));
         const FString MineB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Mine + TEXT("_B.sav"));
@@ -31,6 +34,7 @@ namespace
         {
             FFRegionSave::RemoveTemporary(Slot);
             FFRegionSave::RemoveTemporary(Recovery);
+            FFRegionSave::RemoveTemporary(Night);
             FFRegionSave::RemoveTemporary(Mine);
             FFRegionSave::RemoveTemporary(Home);
             FFRegionSave::RemoveTemporary(Legacy);
@@ -93,7 +97,8 @@ namespace
     }
 
     // A claimed outpost with its original ember in the locker and one ore cache.
-    TArray<uint8> MineRegionBytes(FFRegionSave::FRecord Record, float Warmth = 90.f, float Health = 56.f)
+    TArray<uint8> MineRegionBytes(FFRegionSave::FRecord Record, float Warmth = 90.f, float Health = 56.f,
+        FVector Point = FVector(5000., 100., 0.))
     {
         TArray<uint8> Bytes;
         FMemoryWriter Writer(Bytes);
@@ -113,7 +118,6 @@ namespace
         int32 Materials[] = {0, 0, 1, 0, 0, 0, 1};
         for (int32& Amount : Materials) { Writer << Amount; }
         FGuid CacheId = FGuid::NewGuid();
-        FVector Point(5000., 100., 0.);
         Writer << Count << CacheId << Point.X << Point.Y << Point.Z;
         int32 Ore = 2, Empty = 0;
         Writer << Ore << Empty << Empty << Empty << Claimed;
@@ -123,6 +127,43 @@ namespace
         Writer << Checksum;
         return Bytes;
     }
+
+    // Freeze both a new journey and its first two harvests in the original v4 layout.
+    TArray<uint8> NightRegionBytes(FFRegionSave::FRecord Record, bool bHarvested)
+    {
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        uint32 Magic = 0x47524646, Version = 4, Layout = 4, Nodes = 0x3454474E;
+        uint64 Generation = bHarvested ? 2 : 1;
+        Writer << Magic << Version << Layout << Nodes << Record.WorldId << Record.PlayerId << Generation;
+        Writer << Record.Position.X << Record.Position.Y << Record.Position.Z << Record.Yaw;
+        int32 Count = bHarvested ? 2 : 0;
+        int32 Claims = bHarvested ? 0x21 : 0; // Ore 0 and herb 5, two units each.
+        Writer << Claims << Count << Count; // Claims, revision, packed ore.
+        uint8 EmptyHome[11 * 4 + 1] = {}; // Remaining ledgers, sword and equipped flag.
+        float Vigor = bHarvested ? 450.f : 0.f;
+        Writer.Serialize(EmptyHome, sizeof(EmptyHome));
+        Writer << Vigor;
+        uint8 NoBuildings[5 * 40] = {};
+        Writer.Serialize(NoBuildings, sizeof(NoBuildings));
+        float Health = 100.f;
+        int32 Life = 1;
+        Writer << Health << Life;
+        uint8 EmptyMine[2 + 7 * 4 + 1 + 13 * 57] = {};
+        Writer.Serialize(EmptyMine, sizeof(EmptyMine));
+        double Clock = bHarvested ? 182.5 : 60.;
+        int32 Empty = 0;
+        float Tonic = 0.f;
+        uint16 Rested = bHarvested ? 0x20 : 0;
+        uint8 Choices = 0, Read = bHarvested;
+        Writer << Clock << Count << Empty << Empty << Empty << Empty << Tonic << Rested << Choices << Read;
+        uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num());
+        Writer << Checksum;
+        return Bytes;
+    }
+
+    constexpr int32 IncompatibleFields[] = { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384,
+        1132, 1133, 1137, 1141, 1145, 1149, 1156, 1158, 1159, 1160 };
 
     bool RegionBytesEqual(const FString& Path, const TArray<uint8>& Expected)
     {
@@ -176,7 +217,7 @@ bool FFFRegionRoundTripTest::RunTest(const FString& Parameters)
     Other.Home.Owner = Other.PlayerId;
     TestTrue(TEXT("Cannot replace player"), Save(Fixture.Slot, Other) == EResult::Invalid);
     Other = Record;
-    Other.Position.Y = 2201.0;
+    Other.Position.Y = 5101.0;
     Other.Home.Position = Other.Position;
     TestTrue(TEXT("Cannot save outside valley"), Save(Fixture.Slot, Other) == EResult::Invalid);
     Other = Record;
@@ -201,7 +242,7 @@ bool FFFRegionInterruptedTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1165))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1167))
     {
         return false;
     }
@@ -242,7 +283,7 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1165))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1167))
     {
         return false;
     }
@@ -250,14 +291,21 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
     // Future schema, layout, node mapping, claims, chest, equipment and unsupported foundation.
     // Also reject malformed mine flags, invented ember, locker stock, cache count and unused cache slots.
     // V4 also rejects invalid time, herb ledgers, tonic, awards, choices and text flags.
-    for (const int32 Offset : { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384,
-        1132, 1133, 1137, 1141, 1145, 1149, 1156, 1158, 1159, 1160 })
+    for (const int32 Offset : IncompatibleFields)
     {
         const TArray<uint8> Changed = MutateRegionField(Second, Offset);
         TestTrue(TEXT("Install incompatible generation"), FFileHelper::SaveArrayToFile(Changed, *Fixture.B));
         TestTrue(TEXT("Read-only fallback"), Load(Fixture.Slot, Out) == EResult::Protected
             && Out.Inventory == FFFInventory() && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId);
         TestTrue(TEXT("Both originals preserved"), Save(Fixture.Slot, Record) == EResult::Protected
+            && RegionBytesEqual(Fixture.A, First) && RegionBytesEqual(Fixture.B, Changed));
+    }
+    for (const int32 Offset : { 1161, 1162 }) // Invalid seal or defeat scene without a seal.
+    {
+        const TArray<uint8> Changed = MutateRegionField(Second, Offset);
+        TestTrue(TEXT("Protect malformed Boss generation"), FFileHelper::SaveArrayToFile(Changed, *Fixture.B)
+            && Load(Fixture.Slot, Out) == EResult::Protected && Out.Inventory == FFFInventory()
+            && Save(Fixture.Slot, Record) == EResult::Protected
             && RegionBytesEqual(Fixture.A, First) && RegionBytesEqual(Fixture.B, Changed));
     }
     TestTrue(TEXT("Save separate recovery copy"), Save(Fixture.Recovery, Record) == EResult::Success
@@ -292,7 +340,7 @@ bool FFFRegionMigrationTest::RunTest(const FString& Parameters)
         return false;
     }
     FRecord Out;
-    TestTrue(TEXT("Night slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
+    TestTrue(TEXT("Boss slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
     TestTrue(TEXT("Import identity, pose, split ore and empty home"), Load(Fixture.Legacy, Out) == EResult::Success
         && Out.WorldId == Original.WorldId && Out.PlayerId == Original.PlayerId
         && Out.Position == Original.Position && Out.Yaw == Original.Yaw
@@ -372,11 +420,133 @@ bool FFFRegionMineImportTest::RunTest(const FString& Parameters)
         && Save(Fixture.Slot, Out) == EResult::Success && RegionBytesEqual(Fixture.MineA, Original)
         && !IFileManager::Get().FileExists(*Fixture.MineB));
     for (const TArray<uint8>& Bad : { MineRegionBytes(Record, 91.f), MineRegionBytes(Record, 42.f, 101.f),
+        MineRegionBytes(Record, 90.f, 56.f, FVector(3200., 3200., 0.)),
         MutateRegionField(Original, 353), MutateRegionField(Original, 379) })
     {
         TestTrue(TEXT("Legacy limits and flags still enforced"), FFileHelper::SaveArrayToFile(Bad, *Fixture.MineB)
             && Load(Fixture.Mine, Out) == EResult::Protected && Out.VigorSeconds == 90.f
             && RegionBytesEqual(Fixture.MineA, Original) && RegionBytesEqual(Fixture.MineB, Bad));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionNightImportTest, "FracturedFrontier.Region.Save.NightImport",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionNightImportTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    const TArray<uint8> First = NightRegionBytes(Record, false);
+    const TArray<uint8> Second = NightRegionBytes(Record, true);
+    if (!TestTrue(TEXT("Install frozen v4 pair"), First.Num() == 1165 && Second.Num() == 1165
+        && IFileManager::Get().MakeDirectory(*FPaths::GetPath(Fixture.NightA), true)
+        && FFileHelper::SaveArrayToFile(First, *Fixture.NightA)
+        && FFileHelper::SaveArrayToFile(Second, *Fixture.NightB)))
+    {
+        return false;
+    }
+    FRecord Out;
+    TestTrue(TEXT("Import the newest Night journey without granting a seal"), Load(Fixture.Night, Out) == EResult::Success
+        && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
+        && Out.Inventory.GetCount(EFFItem::Ore) == 2 && Out.Inventory.GetCount(EFFItem::Herb) == 2
+        && Out.Home.ClockSeconds == 182.5 && Out.VigorSeconds == 450.f && Out.Progress.bReadText
+        && Out.Progress.RestedAwards == 0x20 && !Out.Progress.bBellSeal && Out.Progress.SeenScenes == 0);
+    TestTrue(TEXT("Write only the Boss copy"), Save(Fixture.Night, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Progress.XPTenths(Out.Progress.Awards(Out.Inventory, Out.Home)) == 210
+        && RegionBytesEqual(Fixture.NightA, First) && RegionBytesEqual(Fixture.NightB, Second));
+    for (const FString& Legacy : { Fixture.Night, Fixture.Mine, Fixture.Home, Fixture.Legacy })
+    {
+        const FString Copy = Legacy.LeftChop(Fixture.Suffix.Len()) + TEXT("Recovery_") + Fixture.Suffix;
+        TestTrue(TEXT("Legacy recovery slots are read-only too"), Save(Copy, Out) == EResult::Protected
+            && Load(Copy, Out) == EResult::Missing);
+        RemoveTemporary(Copy);
+    }
+    for (const int32 Offset : IncompatibleFields)
+    {
+        const TArray<uint8> Changed = MutateRegionField(Second, Offset);
+        TestTrue(TEXT("Night corruption keeps both originals read-only"), FFileHelper::SaveArrayToFile(Changed, *Fixture.NightB)
+            && Load(Fixture.Night, Out) == EResult::Protected && Out.Inventory == FFFInventory()
+            && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Save(Fixture.Night, Out) == EResult::Protected
+            && RegionBytesEqual(Fixture.NightA, First) && RegionBytesEqual(Fixture.NightB, Changed));
+    }
+    for (const int32 Offset : { 16, 32 })
+    {
+        const TArray<uint8> Changed = MutateRegionField(Second, Offset);
+        TestTrue(TEXT("Conflicting Night identities cannot be merged"), FFileHelper::SaveArrayToFile(Changed, *Fixture.NightB)
+            && Load(Fixture.Night, Out) == EResult::Invalid && RegionBytesEqual(Fixture.NightB, Changed));
+    }
+    Record.Position.Y = 2201.;
+    const TArray<uint8> Outside = NightRegionBytes(Record, true);
+    TestTrue(TEXT("New court cannot validate a Night pose"), FFileHelper::SaveArrayToFile(Outside, *Fixture.NightB)
+        && Load(Fixture.Night, Out) == EResult::Protected && RegionBytesEqual(Fixture.NightB, Outside));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionBossSaveTest, "FracturedFrontier.Region.Save.Boss",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionBossSaveTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    using F = FFFRegionProgress;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    FRecord Out;
+    Record.Position = FVector(3200., 3200., 96.);
+    Record.Home.Position = Record.Position;
+    F& Progress = Record.Progress;
+    Progress.RestedAwards = F::Bell;
+    TestTrue(TEXT("No rested reward before victory"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Progress.RestedAwards = 0;
+    constexpr uint8 InvalidScenes[] = { 2, 4, 8 };
+    for (const uint8 Invalid : InvalidScenes)
+    {
+        Progress.SeenScenes = Invalid;
+        TestTrue(TEXT("Reject inconsistent or unknown scene history"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    }
+    Progress.SeenScenes = F::SeenIntro | F::SeenTransition;
+    TestTrue(TEXT("A failed attempt remembers only its scenes"), Save(Fixture.Recovery, Record) == EResult::Success
+        && Load(Fixture.Recovery, Out) == EResult::Success && Out.Progress.SeenScenes == 3 && !Out.Progress.bBellSeal
+        && Out.Position == Record.Position && Out.Progress.Awards(Out.Inventory, Out.Home) == 0);
+    Progress.bBellSeal = true;
+    const uint16 Earned = Progress.Awards(Record.Inventory, Record.Home);
+    TestTrue(TEXT("Unrested victory earns 100 XP independently of mine and night"),
+        Earned == F::Bell && Progress.XPTenths(Earned) == 1000 && Progress.AvailablePoints(Earned) == 2);
+    Progress.RestedAwards = F::Bell;
+    TestTrue(TEXT("Save victory before the defeat shot"), Save(Fixture.Slot, Record) == EResult::Success
+        && Load(Fixture.Slot, Out) == EResult::Success && Out.Progress.bBellSeal && Out.Progress.SeenScenes == 3
+        && Out.Inventory == FFFInventory() && Out.Progress.XPTenths(Out.Progress.Awards(Out.Inventory, Out.Home)) == 1100);
+    Progress.SeenScenes |= F::SeenDefeat;
+    TestTrue(TEXT("Spend two points and retain the exact rested reward on reload"),
+        Progress.Unlock(F::Reserve, Earned).IsEmpty() && Progress.Unlock(F::Resolve, Earned).IsEmpty()
+        && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Progress.SeenScenes == 7 && Out.Progress.XPTenths(Out.Progress.Awards(Out.Inventory, Out.Home)) == 1100
+        && Out.Progress.AvailablePoints(Earned) == 0 && !Out.Progress.Unlock(F::Smithing, Earned).IsEmpty());
+    TestTrue(TEXT("Victory leaves the recovery journey unchanged"), Load(Fixture.Recovery, Out) == EResult::Success
+        && !Out.Progress.bBellSeal && Out.Progress.SeenScenes == 3 && Out.Progress.Choices == 0);
+    const FVector Floor(3200., 4100., 0.);
+    if (!TestTrue(TEXT("Court cache persists"), Record.Inventory.TryGather(0, 0).IsEmpty()
+        && Record.Home.TryDeath(Record.Inventory, 1, Floor).IsEmpty() && Save(Fixture.Slot, Record) == EResult::Success
+        && Load(Fixture.Slot, Out) == EResult::Success && Out.Home.Caches.Num() == 1 && Out.Home.Caches[0].Location == Floor))
+    {
+        return false;
+    }
+    TestTrue(TEXT("Recover materials in court without losing seal"), Out.Progress.bBellSeal
+        && Out.Home.TryRecover(Out.Inventory, Out.Home.Caches[0].Id, Out.Inventory.GetRevision()).IsEmpty()
+        && Out.Inventory.GetCount(EFFItem::Ore) == 2);
+    for (const FVector Outside : { FVector(1799., 2201., 0.), FVector(4601., 2201., 0.), FVector(3200., 5101., 0.) })
+    {
+        Record.Home.Caches[0].Location = Outside;
+        TestTrue(TEXT("Reject cache outside court"), Save(Fixture.Slot, Record) == EResult::Invalid);
+        Record.Home.Caches[0].Location = Floor;
+        Record.Position = Outside + FVector(0., 0., 96.);
+        Record.Home.Position = Record.Position;
+        TestTrue(TEXT("Reject player outside court"), Save(Fixture.Slot, Record) == EResult::Invalid);
+        Record.Position = FVector(3200., 3200., 96.);
+        Record.Home.Position = Record.Position;
     }
     return true;
 }

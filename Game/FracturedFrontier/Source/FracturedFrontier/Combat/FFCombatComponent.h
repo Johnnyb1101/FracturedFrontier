@@ -9,7 +9,7 @@ struct FFFSwordStrike;
 
 enum class EFFCombatPhase : uint8
 {
-    Idle, Windup, Active, Recovery, Guard, Dodge, Stagger, Dead
+    Idle, Windup, Active, Recovery, Guard, Dodge, Stagger, Dead, Paused
 };
 
 enum class EFFCombatResult : uint8
@@ -31,6 +31,10 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
     void ConfigureEnemy() { bEnemy = true; }
+    void ConfigureBellbreaker();
+    bool IsSecondPhase() const { return bSecondPhase; }
+    void ResumeAfterFracture();
+    void ShockFloor(UFFCombatComponent& Target, float ContactOffset);
     void SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus = 0.f,
         float StaminaRegenMultiplier = 1.f);
     void SetDamageBonus(float DamageBonus);
@@ -70,6 +74,7 @@ protected:
 
 private:
     const FFFSwordStrike& Strike(bool bHeavy) const;
+    FVector BladeDirection(const FVector& Forward, float Alpha) const;
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
     bool CanStart(float Cost) const;
     void Spend(float Cost);
@@ -77,7 +82,8 @@ private:
     void MoveRoll(float Seconds);
     void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
         float StartOffset, float Seconds);
-    EFFCombatResult ReceiveStrike(UFFCombatComponent& Source, float ContactOffset);
+    void ResolveContact(UFFCombatComponent& Defender, float ContactOffset, bool bFloorShock);
+    EFFCombatResult ReceiveStrike(UFFCombatComponent& Source, float ContactOffset, bool bFloorShock);
 
     float Health = 100.f;
     float MaxHealth = 100.f;
@@ -89,6 +95,8 @@ private:
     float HealthDelay = 0.f;
     float ParryCooldown = 0.f;
     bool bEnemy = false;
+    bool bBellbreaker = false;
+    bool bSecondPhase = false;
     bool bParryReady = false;
 
     EFFCombatPhase Phase = EFFCombatPhase::Idle;

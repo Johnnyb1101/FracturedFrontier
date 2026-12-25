@@ -21,6 +21,9 @@ namespace
     constexpr FFFSwordStrike PlayerHeavy{.46f, .20f, .48f, 44.f, 38.f};
     constexpr FFFSwordStrike EnemyLight{.70f, .20f, .56f, 18.f, 16.f};
     constexpr FFFSwordStrike EnemyHeavy{1.05f, .26f, .74f, 31.f, 28.f};
+    constexpr FFFSwordStrike BellSweep{.65f, .20f, .38f, 18.f, 16.f};
+    constexpr FFFSwordStrike BellOverhead{1.35f, .26f, 1.60f, 31.f, 28.f};
+    constexpr float ShockDamage = 18.f;
     constexpr float GuardCost = 5.f;
     constexpr float ParryWindow = .20f;
     constexpr float DodgeCost = 28.f;
@@ -45,11 +48,6 @@ namespace
         // Unpossessed characters can still be in MOVE_None before the world starts.
         return Movement->IsMovingOnGround() || (!Character.HasActorBegunPlay() && Movement->MovementMode == MOVE_None);
     }
-
-    FVector BladeDirection(const FVector& Forward, float Alpha)
-    {
-        return Forward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), FVector::UpVector);
-    }
 }
 
 UFFCombatComponent::UFFCombatComponent()
@@ -57,8 +55,36 @@ UFFCombatComponent::UFFCombatComponent()
     PrimaryComponentTick.bCanEverTick = true;
 }
 
+void UFFCombatComponent::ConfigureBellbreaker()
+{
+    bEnemy = bBellbreaker = true;
+    MaxHealth = 200.f;
+    ResetCombat();
+}
+
+void UFFCombatComponent::ResumeAfterFracture()
+{
+    if (Phase == EFFCombatPhase::Paused)
+    {
+        bSecondPhase = bBellbreaker;
+        EnterPhase(EFFCombatPhase::Idle);
+    }
+}
+
+FVector UFFCombatComponent::BladeDirection(const FVector& Forward, float Alpha) const
+{
+    // The visible blade and its collision samples share the same committed vertical arc.
+    const FVector Axis = bBellbreaker && IsHeavyAttack()
+        ? FVector::CrossProduct(Forward, FVector::UpVector) : FVector::UpVector;
+    return Forward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
+}
+
 const FFFSwordStrike& UFFCombatComponent::Strike(bool bHeavy) const
 {
+    if (bBellbreaker)
+    {
+        return bHeavy ? BellOverhead : BellSweep;
+    }
     if (bEnemy)
     {
         return bHeavy ? EnemyHeavy : EnemyLight;
@@ -92,6 +118,8 @@ void UFFCombatComponent::ResetCombat(float NewHealth)
     DodgeTickTime = -1.;
     EnterPhase(EFFCombatPhase::Idle);
     Health = NewHealth < 0.f ? MaxHealth : NewHealth == 0.f ? 1.f : FMath::Min(NewHealth, MaxHealth);
+    bSecondPhase = false;
+    if (bBellbreaker) { Health = FMath::Max(Health, MaxHealth * .5f); }
     Stamina = MaxStamina;
     StaminaDelay = ParryCooldown = 0.f;
     HealthDelay = 7.f;
@@ -240,7 +268,7 @@ bool UFFCombatComponent::IsInvulnerable() const
 
 void UFFCombatComponent::Interrupt(float Seconds)
 {
-    if (IsAlive() && Seconds > 0.f)
+    if (IsAlive() && Phase != EFFCombatPhase::Paused && Seconds > 0.f)
     {
         EnterPhase(EFFCombatPhase::Stagger, Seconds);
     }
@@ -253,7 +281,10 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
         const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
         Stamina = FMath::Min(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
         const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
-        Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
+        if (!bBellbreaker)
+        {
+            Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
+        }
     }
     StaminaDelay = FMath::Max(0.f, StaminaDelay - Seconds);
     HealthDelay = FMath::Max(0.f, HealthDelay - Seconds);
@@ -271,7 +302,7 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
     // Consume each crossed phase, even when the whole active window falls between frames.
     const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
     float Remaining = DeltaTime;
-    while (Remaining > 0.f && IsAlive())
+    while (Remaining > 0.f && IsAlive() && Phase != EFFCombatPhase::Paused)
     {
         const float Step = PhaseDuration > 0.f ? FMath::Min(Remaining, PhaseDuration - PhaseTime) : Remaining;
         const float Before = GetPhaseProgress();
@@ -384,13 +415,7 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
                 continue;
             }
             StruckActors.Add(Target);
-            const EFFCombatResult Result = Defender->ReceiveStrike(*this, StartOffset + Alpha * Seconds);
-            OnCombatResult.Broadcast(this, Defender, Result);
-            Defender->OnCombatResult.Broadcast(this, Defender, Result);
-            if (Result == EFFCombatResult::Killed)
-            {
-                Defender->OnDeath.Broadcast(this);
-            }
+            ResolveContact(*Defender, StartOffset + Alpha * Seconds, false);
             if (Phase != EFFCombatPhase::Active)
             {
                 return; // Parry or a gameplay callback interrupted this swing.
@@ -399,7 +424,27 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
     }
 }
 
-EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, float ContactOffset)
+void UFFCombatComponent::ShockFloor(UFFCombatComponent& Target, float ContactOffset)
+{
+    if (bSecondPhase && IsAlive() && !Target.bEnemy && Target.IsAlive() && ContactOffset >= 0.f)
+    {
+        ResolveContact(Target, ContactOffset, true);
+    }
+}
+
+void UFFCombatComponent::ResolveContact(UFFCombatComponent& Defender, float ContactOffset, bool bFloorShock)
+{
+    if (Defender.Phase == EFFCombatPhase::Paused) { return; }
+    const EFFCombatResult Result = Defender.ReceiveStrike(*this, ContactOffset, bFloorShock);
+    OnCombatResult.Broadcast(this, &Defender, Result);
+    Defender.OnCombatResult.Broadcast(this, &Defender, Result);
+    if (Result == EFFCombatResult::Killed)
+    {
+        Defender.OnDeath.Broadcast(this);
+    }
+}
+
+EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, float ContactOffset, bool bFloorShock)
 {
     HealthDelay = 7.f;
     // A radial sample can precede the end of a long frame by an entire dodge window.
@@ -411,7 +456,7 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
         return EFFCombatResult::Dodged;
     }
     const FVector Incoming = (Source.GetOwner()->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
-    if (IsGuarding() && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
+    if (!bFloorShock && IsGuarding() && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
     {
         if (IsParrying())
         {
@@ -428,13 +473,25 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
         return EFFCombatResult::Blocked;
     }
 
-    const float Damage = Source.Strike(Source.IsHeavyAttack()).Damage + Source.BonusDamage;
+    const float Damage = bFloorShock ? ShockDamage : Source.Strike(Source.IsHeavyAttack()).Damage + Source.BonusDamage;
+    if (bBellbreaker && !bSecondPhase && Health - Damage <= MaxHealth * .5f)
+    {
+        // Cancel both actions inside the contact callback, before either clock can advance again.
+        Health = MaxHealth * .5f;
+        EnterPhase(EFFCombatPhase::Paused);
+        Source.EnterPhase(EFFCombatPhase::Paused);
+        return EFFCombatResult::Hit;
+    }
     Health = FMath::Max(0.f, Health - Damage);
     if (Health <= 0.f)
     {
         EnterPhase(EFFCombatPhase::Dead);
         return EFFCombatResult::Killed;
     }
-    Interrupt(Source.IsHeavyAttack() ? .52f : .35f);
+    // Parrying can still interrupt the boss. Ordinary hits leave its recovery window intact.
+    if (!bBellbreaker)
+    {
+        Interrupt(!bFloorShock && Source.IsHeavyAttack() ? .52f : .35f);
+    }
     return EFFCombatResult::Hit;
 }

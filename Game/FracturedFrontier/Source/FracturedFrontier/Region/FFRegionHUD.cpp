@@ -1,8 +1,23 @@
 #include "Region/FFRegionHUD.h"
 
 #include "Components/CanvasPanel.h"
+#include "Components/Border.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/TextBlock.h"
 #include "Homestead/FFHomestead.h"
+
+void UFFRegionHUD::Scene(const FString& Heading, const FString& Subtitle, bool bCanSkip)
+{
+    const bool bShow = !Heading.IsEmpty();
+    for (UWidget* Child : BossScenePanel->GetParent()->GetAllChildren())
+    {
+        Child->SetVisibility((Child == BossScenePanel) == bShow
+            ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    }
+    BossHeading->SetText(FText::FromString(Heading));
+    BossSubtitle->SetText(FText::FromString(Subtitle));
+    BossSkip->SetText(FText::FromString(bCanSkip ? TEXT("[ Enter ]   Skip") : TEXT("")));
+}
 
 void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items, const FFFHomestead& Home)
 {
@@ -13,6 +28,12 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
             Field->SetText(FText::FromString(Text));
         }
     };
+    BossVitalPanel->SetVisibility(View.BossName.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (!View.BossName.IsEmpty())
+    {
+        Write(BossVitalText, View.BossName);
+        CastChecked<UCanvasPanelSlot>(BossVitalFill->Slot)->SetSize(FVector2D(656. * View.BossFraction, 10.));
+    }
     Write(Experience, View.Experience);
     Write(Effects, View.Effects);
     Write(Supplies, View.Supplies);
