@@ -41,6 +41,7 @@ private:
 	friend class UFFCombatSaveGame;
 	friend class UFFPrototypeSaveGame;
 	friend class UFFWorkshopSaveGame;
+	friend struct FFFRegionSnapshot;
 
 	FGuid PersistentPlayerId;
 	FGuid ActivatedMarkerId;

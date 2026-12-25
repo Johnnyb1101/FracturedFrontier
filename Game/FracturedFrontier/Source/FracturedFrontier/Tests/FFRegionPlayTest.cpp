@@ -1,0 +1,274 @@
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Engine/World.h"
+#include "FracturedFrontierCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputKeyEventArgs.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/AutomationTest.h"
+#include "Persistence/FFRegionSave.h"
+#include "Player/FFPlayerState.h"
+#include "Region/FFRegionSession.h"
+#include "Tests/AutomationCommon.h"
+#include "Workshop/FFWorkshopSite.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionPlayTest, "FracturedFrontier.Region.PlayableValley",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionPlayTest::RunTest(const FString& Parameters)
+{
+    const FString Map = TEXT("/Game/FracturedFrontier/Region/L_FFRegion");
+    if (!AutomationOpenMap(Map, true))
+    {
+        AddError(TEXT("Could not open the valley"));
+        return false;
+    }
+
+    struct FRun
+    {
+        const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Valley_") + Suffix;
+        const FString RecoverySlot = TEXT("FF_Region_Valley_Recovery_") + Suffix;
+        TWeakObjectPtr<AFFRegionSession> FirstSession;
+        FGuid PlayerId;
+        FGuid WorldId;
+        FVector SavedPosition = FVector::ZeroVector;
+        FFFInventory SavedInventory;
+        bool bFailed = false;
+    };
+    const auto Run = MakeShared<FRun>();
+
+    using FCheck = TFunction<bool(AFFRegionSession&)>;
+    auto Wait = [this, Run](const FString& Description, FCheck Check, double Limit = 5.)
+    {
+        AddCommand(new FFunctionLatentCommand([this, Run, Description, Check, Limit, Start = -1.]() mutable
+        {
+            if (Run->bFailed)
+            {
+                return true;
+            }
+            UWorld* World = AutomationCommon::GetAnyGameWorld();
+            auto* Session = World ? Cast<AFFRegionSession>(
+                UGameplayStatics::GetActorOfClass(World, AFFRegionSession::StaticClass())) : nullptr;
+            if (Session && Session->bReady && Session->PC.IsValid() && Session->Player.IsValid()
+                && Session->State.IsValid() && Session->Deposit && Session->Forge)
+            {
+                Session->Slot = Run->Slot;
+                if (Check(*Session))
+                {
+                    return true;
+                }
+            }
+            if (Start < 0.)
+            {
+                Start = FPlatformTime::Seconds();
+            }
+            if (FPlatformTime::Seconds() - Start > Limit)
+            {
+                Run->bFailed = true;
+                AddError(TEXT("Valley timed out waiting for ") + Description);
+            }
+            return Run->bFailed;
+        }));
+    };
+    auto Press = [this, Wait](FKey Button)
+    {
+        for (const EInputEvent Event : {IE_Pressed, IE_Released})
+        {
+            Wait(Button.ToString(), [Button, Event](AFFRegionSession& Session)
+            {
+                Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Event, Event == IE_Pressed ? 1.f : 0.f));
+                return true;
+            });
+            AddCommand(new FWaitLatentCommand(.04f));
+        }
+    };
+    auto PositionPlayer = [](AFFRegionSession& Session, const FVector& Point, double Pitch)
+    {
+        Session.Player->SetActorLocationAndRotation(Point, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+        Session.PC->SetControlRotation(FRotator(Pitch, 0., 0.));
+    };
+    auto AimAt = [Wait, PositionPlayer](bool bForge, bool bOutOfRange = false)
+    {
+        Wait(bForge ? TEXT("approach the forge") : TEXT("approach the ore deposit"),
+            [bForge, bOutOfRange, PositionPlayer](AFFRegionSession& Session)
+        {
+            const AFFWorkshopSite* Site = bForge ? Session.Forge.Get() : Session.Deposit.Get();
+            // The character's camera sits 65 cm to the right of the pawn.
+            const FVector Offset(bOutOfRange ? -550. : -215., -65., 96.);
+            PositionPlayer(Session, Site->GetActorLocation() + Offset, bOutOfRange ? -5. : -15.);
+            return true;
+        });
+        Wait(bForge ? TEXT("aim at the forge") : TEXT("aim at the ore deposit"), [bForge, bOutOfRange](AFFRegionSession& Session)
+        {
+            const AFFWorkshopSite* Site = bForge ? Session.Forge.Get() : Session.Deposit.Get();
+            const auto Expected = bOutOfRange ? EFFInteractionResult::OutOfRange : EFFInteractionResult::Success;
+            AActor* Target = nullptr;
+            return Session.Player->FindInteractionTarget(Target) == Expected && Target == Site;
+        });
+    };
+    auto VerifyOre = [this, Wait](const FString& Step, int32 Pack, int32 Stash, int32 Revision)
+    {
+        Wait(Step, [this, Step, Pack, Stash, Revision](AFFRegionSession& Session)
+        {
+            const auto& Items = Session.State->GetInventory();
+            TestEqual(Step + TEXT(" pack ore"), Items.GetCount(EFFItem::Ore), Pack);
+            TestEqual(Step + TEXT(" stash ore"), Items.GetCount(EFFItem::Ore, true), Stash);
+            TestEqual(Step + TEXT(" inventory revision"), Items.GetRevision(), Revision);
+            TestEqual(Step + TEXT(" ore claimed"), Items.IsClaimed(Session.Deposit->SiteId), Pack + Stash > 0);
+            return true;
+        });
+    };
+
+    Wait(TEXT("new valley session"), [this, Run](AFFRegionSession& Session)
+    {
+        Run->FirstSession = &Session;
+        Run->PlayerId = Session.State->GetPersistentPlayerId();
+        Run->WorldId = Session.WorldId;
+        TestTrue(TEXT("New player has an ID"), Run->PlayerId.IsValid());
+        TestTrue(TEXT("New world has an ID"), Run->WorldId.IsValid());
+        TestFalse(TEXT("Forge starts closed"), Session.bAtForge);
+        TestEqual(TEXT("Ore deposit binds by its authored ID"), Session.Deposit->SiteId, 0);
+        TestEqual(TEXT("Forge binds by its authored ID"), Session.Forge->SiteId, 7);
+
+        AFFWorkshopSite* NormalOrder[] = {Session.Deposit.Get(), Session.Forge.Get()};
+        AFFWorkshopSite* ReverseOrder[] = {Session.Forge.Get(), Session.Deposit.Get()};
+        AFFWorkshopSite* DuplicateOre[] = {Session.Deposit.Get(), Session.Deposit.Get()};
+        AFFWorkshopSite* DuplicateForge[] = {Session.Forge.Get(), Session.Forge.Get()};
+        AFFWorkshopSite* MissingOre[] = {Session.Forge.Get()};
+        AFFWorkshopSite* MissingForge[] = {Session.Deposit.Get()};
+        TestTrue(TEXT("The authored site pair is valid"), AFFRegionSession::ValidateSites(NormalOrder));
+        TestTrue(TEXT("The authored load order can be reversed"), AFFRegionSession::ValidateSites(ReverseOrder));
+        TestFalse(TEXT("Duplicate ore IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateOre));
+        TestFalse(TEXT("Duplicate forge IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateForge));
+        TestFalse(TEXT("Missing ore is rejected"), AFFRegionSession::ValidateSites(MissingOre));
+        TestFalse(TEXT("Missing forge is rejected"), AFFRegionSession::ValidateSites(MissingForge));
+        return true;
+    });
+    VerifyOre(TEXT("Fresh valley"), 0, 0, 0);
+
+    AimAt(false, true);
+    Press(EKeys::E);
+    VerifyOre(TEXT("Out-of-range harvest"), 0, 0, 0);
+
+    AimAt(false);
+    Press(EKeys::E);
+    VerifyOre(TEXT("First harvest"), 2, 0, 1);
+    Press(EKeys::E);
+    VerifyOre(TEXT("Repeated harvest"), 2, 0, 1);
+
+    AimAt(true);
+    Press(EKeys::E);
+    Wait(TEXT("open the forge"), [](AFFRegionSession& Session) { return Session.bAtForge; });
+    Press(EKeys::R);
+    VerifyOre(TEXT("Deposit one ore"), 1, 1, 2);
+    Press(EKeys::I);
+    Wait(TEXT("close the forge"), [](AFFRegionSession& Session) { return !Session.bAtForge; });
+    Wait(TEXT("return to the trail"), [PositionPlayer](AFFRegionSession& Session)
+    {
+        PositionPlayer(Session, FVector(1000., 0., 100.), 0.);
+        return true;
+    });
+    Press(EKeys::R);
+    Press(EKeys::V);
+    VerifyOre(TEXT("Transfer away from the forge"), 1, 1, 2);
+
+    Wait(TEXT("record the checkpoint"), [Run](AFFRegionSession& Session)
+    {
+        Run->SavedPosition = Session.Player->GetActorLocation();
+        Run->SavedInventory = Session.State->GetInventory();
+        return true;
+    });
+    Press(EKeys::K);
+    Wait(TEXT("save and reopen the valley"), [this, Run, Map](AFFRegionSession& Session)
+    {
+        FFRegionSave::FRecord Saved;
+        if (FFRegionSave::Load(Run->Slot, Saved) != FFRegionSave::EResult::Success)
+        {
+            AddError(TEXT("K did not write a readable valley save"));
+            Run->bFailed = true;
+            return true;
+        }
+        TestEqual(TEXT("Saved player ID"), Saved.PlayerId, Run->PlayerId);
+        TestEqual(TEXT("Saved world ID"), Saved.WorldId, Run->WorldId);
+        TestTrue(TEXT("Saved trail position"), Saved.Position.Equals(Run->SavedPosition, 5.));
+        TestTrue(TEXT("Saved inventory"), Saved.Inventory == Run->SavedInventory);
+        UGameplayStatics::OpenLevel(&Session, FName(*Map));
+        return true;
+    });
+    Wait(TEXT("reopened valley"), [this, Run](AFFRegionSession& Session)
+    {
+        if (Run->FirstSession.Get() == &Session)
+        {
+            return false;
+        }
+        TestTrue(TEXT("Player ID is fresh before loading"), Session.State->GetPersistentPlayerId() != Run->PlayerId);
+        TestTrue(TEXT("World ID is fresh before loading"), Session.WorldId != Run->WorldId);
+        TestFalse(TEXT("Reopened valley spawns away from the saved position"),
+            Session.Player->GetActorLocation().Equals(Run->SavedPosition, 5.));
+        return true;
+    }, 15.);
+    VerifyOre(TEXT("Before explicit load"), 0, 0, 0);
+
+    Press(EKeys::L);
+    Wait(TEXT("load the saved valley"), [this, Run](AFFRegionSession& Session)
+    {
+        if (Session.State->GetPersistentPlayerId() != Run->PlayerId)
+        {
+            return false;
+        }
+        TestEqual(TEXT("Loading restores the world ID"), Session.WorldId, Run->WorldId);
+        TestTrue(TEXT("Loading restores the player's trail position"), Session.Player->GetActorLocation().Equals(Run->SavedPosition, 5.));
+        TestTrue(TEXT("Loading restores the ore claim and inventory"), Session.State->GetInventory() == Run->SavedInventory);
+        return true;
+    });
+    VerifyOre(TEXT("Restored checkpoint"), 1, 1, 2);
+
+    Wait(TEXT("prepare a recovery save above the trail"), [this, Run](AFFRegionSession& Session)
+    {
+        if (!Session.Player->GetCharacterMovement()->IsMovingOnGround())
+        {
+            return false;
+        }
+        FFRegionSave::FRecord Recovery;
+        Recovery.WorldId = FGuid::NewGuid();
+        Recovery.PlayerId = FGuid::NewGuid();
+        Recovery.Position = FVector(1000., 0., 400.);
+        Run->bFailed = !TestTrue(TEXT("An unsupported recovery position is valid in the save format"),
+            FFRegionSave::Save(Run->RecoverySlot, Recovery) == FFRegionSave::EResult::Success);
+        return true;
+    });
+    Press(EKeys::O);
+    Wait(TEXT("reject the unsupported recovery position"), [this, Run](AFFRegionSession& Session)
+    {
+        TestTrue(TEXT("Recovery reports the blocked location"), Session.Feedback.StartsWith(TEXT("Saved location is blocked")));
+        TestEqual(TEXT("Rejected recovery preserves the player ID"), Session.State->GetPersistentPlayerId(), Run->PlayerId);
+        TestEqual(TEXT("Rejected recovery preserves the world ID"), Session.WorldId, Run->WorldId);
+        TestTrue(TEXT("Rejected recovery preserves the trail position"), Session.Player->GetActorLocation().Equals(Run->SavedPosition, 5.));
+        TestTrue(TEXT("Rejected recovery preserves inventory"), Session.State->GetInventory() == Run->SavedInventory);
+        return true;
+    });
+
+    AimAt(false);
+    Press(EKeys::E);
+    VerifyOre(TEXT("Repeated harvest after loading"), 1, 1, 2);
+
+    AimAt(true);
+    Press(EKeys::E);
+    Wait(TEXT("reopen the forge"), [](AFFRegionSession& Session) { return Session.bAtForge; });
+    Press(EKeys::V);
+    VerifyOre(TEXT("Withdraw one ore"), 2, 0, 3);
+    Press(EKeys::V);
+    VerifyOre(TEXT("Repeated withdrawal from an empty stash"), 2, 0, 3);
+
+    AddCommand(new FFunctionLatentCommand([Run]()
+    {
+        FFRegionSave::RemoveTemporary(Run->Slot);
+        FFRegionSave::RemoveTemporary(Run->RecoverySlot);
+        return true;
+    }));
+    return true;
+}
+
+#endif
