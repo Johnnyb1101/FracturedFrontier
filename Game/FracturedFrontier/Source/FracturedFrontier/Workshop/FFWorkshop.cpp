@@ -7,6 +7,7 @@
 #include "EngineUtils.h"
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/PlayerController.h"
+#include "Homestead/FFHomesteadDirector.h"
 #include "Persistence/FFWorkshopSaveGame.h"
 #include "Player/FFPlayerState.h"
 #include "Workshop/FFWorkshopHUD.h"
@@ -54,7 +55,7 @@ void AFFWorkshop::Initialize(AFFDuelArena& Duel)
         HUD->AddToViewport(1);
     }
 
-    if (UFFWorkshopSaveGame::Exists(false, Arena->Slot) || UFFWorkshopSaveGame::Exists(true, Arena->Slot))
+    if (!Arena->Homestead && (UFFWorkshopSaveGame::Exists(false, Arena->Slot) || UFFWorkshopSaveGame::Exists(true, Arena->Slot)))
     {
         Arena->Notify(TEXT("Continue with L or load a recovery copy with O."));
         Arena->FeedbackTime = 12.f;
@@ -95,7 +96,8 @@ void AFFWorkshop::RefreshSites()
     {
         if (ensure(IsValid(Sites[Node])))
         {
-            Sites[Node]->SetAvailable(!State.GetInventory().IsClaimed(Node) && (Node != ChestId || HasWon(State)));
+            Sites[Node]->SetAvailable(!State.GetInventory().IsClaimed(Node) && (Node != ChestId || HasWon(State))
+                && (!Arena->Homestead || Arena->Homestead->Available(Node)));
         }
     }
 }
@@ -128,6 +130,15 @@ EFFInteractionResult AFFWorkshop::UseSite(AFFPlayerState& Player, AFFWorkshopSit
     if (!InReach(Site))
     {
         return EFFInteractionResult::OutOfRange;
+    }
+    if (Arena->Homestead)
+    {
+        Arena->Homestead->CloseMenu();
+        if (!Arena->Homestead->Available(Id))
+        {
+            Arena->Notify(TEXT("Moon herbs bloom at night. Rest by a fire."));
+            return EFFInteractionResult::InvalidState;
+        }
     }
     if (Id == ForgeId)
     {
@@ -174,7 +185,8 @@ void AFFWorkshop::InteractionFeedback(EFFInteractionResult Result)
 {
     if (Result == EFFInteractionResult::NoTarget || Result == EFFInteractionResult::InvalidTarget)
     {
-        Arena->Notify(TEXT("Center the crosshair on a resource or the forge."));
+        Arena->Notify(Arena->Homestead ? TEXT("Aim at a nearby object to interact.")
+            : TEXT("Center the crosshair on a resource or the forge."));
     }
     else if (Result == EFFInteractionResult::OutOfRange || Result == EFFInteractionResult::Obstructed)
     {
@@ -188,6 +200,10 @@ FString AFFWorkshop::GetGuide() const
     if (bPackOpen)
     {
         return bAtForge ? TEXT("Recipes use materials from your pack.") : TEXT("Use E at the forge to craft or store items.");
+    }
+    if (Arena->Homestead)
+    {
+        return Arena->Homestead->Guide();
     }
     if (!Items.IsKnown(EFFRecipe::Forge)) { return TEXT("Aim at ore and timber. Press E to gather."); }
     if (!Items.GetQuality()) { return TEXT("Use E at the glowing forge to make a sword."); }
@@ -214,13 +230,14 @@ FString AFFWorkshop::GetAimHint() const
     const auto* Site = Cast<AFFWorkshopSite>(Target);
     if (!Site)
     {
-        return FString();
+        return Arena->Homestead ? Arena->Homestead->GetHint(Target, Result) : FString();
     }
     const int32 Id = Site->SiteId;
     const auto& Items = Arena->State->GetInventory();
     const FString Name = Id == ForgeId ? TEXT("Forge & stash") : Id == ChestId ? TEXT("Warden chest")
         : Items.GetItem(Items.GetYieldItem(Id)).Name;
     if (Items.IsClaimed(Id)) { return Name + TEXT("   /   Empty"); }
+    if (Arena->Homestead && !Arena->Homestead->Available(Id)) { return TEXT("Moon herbs   /   Night only"); }
     if (Id == ChestId && !HasWon(*Arena->State.Get())) { return Name + TEXT("   /   Win a duel first"); }
     return Result == EFFInteractionResult::Success ? TEXT("[ E ]   ") + Name : Name + TEXT("   /   Move closer");
 }

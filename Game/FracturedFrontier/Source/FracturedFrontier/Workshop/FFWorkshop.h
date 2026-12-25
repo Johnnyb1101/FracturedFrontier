@@ -34,7 +34,9 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    friend class AFFHomesteadDirector;
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFHomesteadPlayTest;
     friend class FFFWorkshopPlayTest;
 #endif
 

@@ -52,7 +52,7 @@ namespace
 }
 
 void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, const UFFCombatComponent& Enemy,
-    const FFFProgression& Progress, bool bShowSkills, const FString& Feedback, bool bWorkshop)
+    const FFFProgression& Progress, bool bShowSkills, const FString& Feedback, bool bWorkshop, bool bHome)
 {
     const bool bFighting = Round == EFFDuelState::Fighting;
     const bool bWindup = bFighting && Enemy.GetPhase() == EFFCombatPhase::Windup;
@@ -103,9 +103,14 @@ void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, c
             Action = TEXT("Last point. Save it for Smithing in your pack?");
         }
     }
+    if (bHome && Round == EFFDuelState::Ready)
+    {
+        Title = TEXT("ASHEN VALE");
+    }
     Label(Banner, Title);
     Label(Prompt, Feedback.IsEmpty() ? Action : Feedback);
     Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      C   Dodge      WASD   Move")
+        : bHome ? TEXT("E   Use     H   Build     M   Routes     I   Pack     F   Duel     P   Skills     K / L   Save / load")
         : bWorkshop ? TEXT("E   Interact      I   Pack      F   Duel / respawn      P   Skills      K   Save      L   Load")
         : TEXT("E   Duel / respawn      P   Skills      K   Save      L   Load"));
     Skills->SetVisibility(bShowSkills ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);

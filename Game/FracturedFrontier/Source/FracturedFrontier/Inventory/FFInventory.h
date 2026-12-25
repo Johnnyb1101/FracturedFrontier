@@ -66,8 +66,10 @@ public:
 
 private:
     friend class UFFWorkshopSaveGame;
+    friend struct FFFHomestead;
 
     FText CheckRequest(int32 ExpectedRevision) const;
+    FText FinalizeChange(int32 Steps = 1);
     FText CommitChange(FFFInventory& Next);
 
     // Each item has at most one stack per container in this finite gathering loop.
@@ -76,6 +78,11 @@ private:
 
     UPROPERTY(SaveGame)
     int32 Stash[6] = {};
+
+    // Material units in structures, home storage and death caches. Homestead
+    // validation reconciles these totals against the individual world records.
+    UPROPERTY(SaveGame)
+    int32 External[4] = {};
 
     UPROPERTY(SaveGame)
     int32 ClaimedNodes = 0;
