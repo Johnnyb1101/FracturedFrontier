@@ -123,6 +123,15 @@ void AFracturedFrontierCharacter::Interact()
 
 EFFInteractionResult AFracturedFrontierCharacter::TryInteract()
 {
+	AActor* TargetActor = nullptr;
+	const EFFInteractionResult Result = FindInteractionTarget(TargetActor);
+	return Result == EFFInteractionResult::Success
+		? CastChecked<IFFInteractable>(TargetActor)->TryInteract(*GetPlayerState<AFFPlayerState>()) : Result;
+}
+
+EFFInteractionResult AFracturedFrontierCharacter::FindInteractionTarget(AActor*& TargetActor) const
+{
+	TargetActor = nullptr;
 	const UWorld* World = GetWorld();
 	AFFPlayerState* Player = GetPlayerState<AFFPlayerState>();
 	if (!World || !GetController() || !IsValid(Player))
@@ -142,7 +151,7 @@ EFFInteractionResult AFracturedFrontierCharacter::TryInteract()
 		return EFFInteractionResult::NoTarget;
 	}
 
-	AActor* TargetActor = AimHit.GetActor();
+	TargetActor = AimHit.GetActor();
 	IFFInteractable* Target = IsValid(TargetActor) ? Cast<IFFInteractable>(TargetActor) : nullptr;
 	if (!Target)
 	{
@@ -161,7 +170,7 @@ EFFInteractionResult AFracturedFrontierCharacter::TryInteract()
 		return EFFInteractionResult::Obstructed;
 	}
 
-	return Target->TryInteract(*Player);
+	return EFFInteractionResult::Success;
 }
 
 FVector AFracturedFrontierCharacter::GetInteractionAimEnd(const FVector& CameraLocation, const FVector& AimDirection,

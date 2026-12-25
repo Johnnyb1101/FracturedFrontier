@@ -18,7 +18,7 @@ class UFFDuelHUD : public UUserWidget
 
 public:
     void Refresh(EFFDuelState Round, const UFFCombatComponent& Player, const UFFCombatComponent& Enemy,
-        const FFFProgression& Progress, bool bShowSkills, const FString& Feedback);
+        const FFFProgression& Progress, bool bShowSkills, const FString& Feedback, bool bWorkshop = false);
 
 private:
     UPROPERTY(meta=(BindWidget))

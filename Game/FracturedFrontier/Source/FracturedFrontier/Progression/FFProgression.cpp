@@ -105,9 +105,40 @@ bool FFFProgression::TryClaimCombatVictory(FName ClaimId)
     }
 
     ClaimedVictoryId = ClaimId;
-    Experience = DuelVictoryExperience;
-    EarnedPoints = FMath::Min(Experience / ExperiencePerPoint, PointBudget);
+    Experience += DuelVictoryExperience;
+    EarnedPoints += PointBudget;
     return true;
+}
+
+bool FFFProgression::TryClaimCraftAward()
+{
+    if (bCraftAward)
+    {
+        return false;
+    }
+    bCraftAward = true;
+    Experience += ExperiencePerPoint;
+    ++EarnedPoints;
+    return true;
+}
+
+EFFSpecialtyUnlockResult FFFProgression::TryUnlockSmithing()
+{
+    if (!bCraftAward)
+    {
+        return EFFSpecialtyUnlockResult::MissingPrerequisite;
+    }
+    if (bSmithingUnlocked)
+    {
+        return EFFSpecialtyUnlockResult::AlreadyUnlocked;
+    }
+    if (GetAvailablePoints() < 1)
+    {
+        return EFFSpecialtyUnlockResult::InsufficientPoints;
+    }
+    bSmithingUnlocked = true;
+    ++SpentPoints;
+    return EFFSpecialtyUnlockResult::Unlocked;
 }
 
 bool FFFProgression::IsSpecialtyUnlocked(FName NodeId) const
@@ -174,14 +205,15 @@ bool FFFProgression::IsValid() const
         return false;
     }
 
-    const int32 ExpectedExperience = ClaimedVictoryId.IsNone() ? 0 : DuelVictoryExperience;
-    if (Experience != ExpectedExperience || EarnedPoints != FMath::Min(Experience / ExperiencePerPoint, PointBudget)
+    const int32 ExpectedExperience = (ClaimedVictoryId.IsNone() ? 0 : DuelVictoryExperience)
+        + (bCraftAward ? ExperiencePerPoint : 0);
+    if ((bSmithingUnlocked && !bCraftAward) || Experience != ExpectedExperience || EarnedPoints != Experience / ExperiencePerPoint
         || SpentPoints < 0 || SpentPoints > EarnedPoints || UnlockedNodes.Num() > GetSpecialtyNodes().Num())
     {
         return false;
     }
 
-    int32 TotalCost = 0;
+    int32 TotalCost = bSmithingUnlocked ? 1 : 0;
     TSet<FName> SeenNodes;
     for (const FName NodeId : UnlockedNodes)
     {
@@ -205,6 +237,8 @@ bool FFFProgression::operator==(const FFFProgression& Other) const
         && Experience == Other.Experience
         && EarnedPoints == Other.EarnedPoints
         && SpentPoints == Other.SpentPoints
+        && bCraftAward == Other.bCraftAward
+        && bSmithingUnlocked == Other.bSmithingUnlocked
         && ClaimedVictoryId == Other.ClaimedVictoryId
         && UnlockedNodes == Other.UnlockedNodes;
 }

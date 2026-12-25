@@ -37,6 +37,16 @@ FName AFFPlayerState::StarterSwordId()
 	return Id;
 }
 
+bool AFFPlayerState::TryClaimCraftAward()
+{
+	return HasAuthority() && Inventory.GetProficiency() > 0 && Progression.TryClaimCraftAward();
+}
+
+EFFSpecialtyUnlockResult AFFPlayerState::TryUnlockSmithing()
+{
+	return HasAuthority() ? Progression.TryUnlockSmithing() : EFFSpecialtyUnlockResult::NotAuthorized;
+}
+
 bool AFFPlayerState::RecordSwordHit()
 {
 	return HasAuthority() && Progression.RecordSwordHit();

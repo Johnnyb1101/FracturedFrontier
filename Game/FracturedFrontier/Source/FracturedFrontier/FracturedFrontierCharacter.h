@@ -74,6 +74,8 @@ public:
 	AFracturedFrontierCharacter();
 
 	EFFInteractionResult TryInteract();
+	EFFInteractionResult FindInteractionTarget(AActor*& TargetActor) const;
+	float GetInteractionRange() const { return InteractionRange; }
 
 	FFFOnInteractionResult OnInteractionResult;
 

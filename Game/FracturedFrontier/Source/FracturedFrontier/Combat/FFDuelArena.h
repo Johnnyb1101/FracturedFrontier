@@ -7,6 +7,7 @@
 
 class ACharacter;
 class AFFPlayerState;
+class AFFWorkshop;
 class UFFCombatComponent;
 class UFFDuelHUD;
 class UInputAction;
@@ -29,9 +30,14 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    friend class AFFWorkshop;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFDuelPlayTest;
+    friend class FFFWorkshopPlayTest;
 #endif
+
+    UPROPERTY(EditInstanceOnly, Category="Duel")
+    TObjectPtr<AFFWorkshop> Workshop;
 
     UPROPERTY(EditInstanceOnly, Category="Duel")
     TSubclassOf<UFFDuelHUD> HUDClass;
@@ -98,8 +104,8 @@ private:
     void RefreshBonuses();
     void ToggleSkills();
     void Purchase(FKey Key);
-    void Save();
-    void Load();
+    void Save(bool bRecovery = false);
+    void Load(bool bRecovery = false);
     void Notify(const FString& Message);
     bool CanFight() const;
 };

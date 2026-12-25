@@ -130,13 +130,24 @@ UStaticMeshComponent* UFFDuelPresentation::AddShape(USceneComponent& Parent, USt
     return Part;
 }
 
+void UFFDuelPresentation::SetPlayerSwordQuality(int32 Quality)
+{
+    if (!bEnemy && Blade)
+    {
+        Accent = Quality == 2 ? FLinearColor(1.f, .22f, .04f)
+            : Quality == 1 ? FLinearColor(.12f, .92f, .85f) : FLinearColor(1.f, .59f, .17f);
+        Blade->SetVectorParameterValue(ColorParameter, Quality == 2 ? FLinearColor(.52f, .097f, .025f)
+            : Quality == 1 ? FLinearColor(.04f, .25f, .29f) : FLinearColor(.23f, .31f, .37f));
+    }
+}
+
 void UFFDuelPresentation::BuildSword()
 {
     Sword = NewObject<USceneComponent>(GetOwner());
     AddVisual(*Sword, *CharacterMesh, RightHand);
 
     UMaterialInterface* Edge = MakeColor(bEnemy ? FLinearColor(.58f, .36f, .29f) : FLinearColor(.72f, .78f, .82f));
-    UMaterialInterface* Blade = MakeColor(bEnemy ? FLinearColor(.16f, .045f, .035f) : FLinearColor(.23f, .31f, .37f));
+    Blade = MakeColor(bEnemy ? FLinearColor(.16f, .045f, .035f) : FLinearColor(.23f, .31f, .37f));
     UMaterialInterface* Hilt = MakeColor(bEnemy ? FLinearColor(.32f, .060f, .024f) : FLinearColor(.57f, .30f, .071f));
     UMaterialInterface* Leather = MakeColor(FLinearColor(.028f, .018f, .016f));
     SwordInlay = MakeColor(Accent);

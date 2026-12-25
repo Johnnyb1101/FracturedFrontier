@@ -26,6 +26,7 @@ class FRACTUREDFRONTIER_API UFFDuelPresentation : public UActorComponent
 public:
     UFFDuelPresentation();
     void Initialize(UFFCombatComponent* Combat, bool bEnemy);
+    void SetPlayerSwordQuality(int32 Quality);
 
 protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
@@ -52,6 +53,7 @@ private:
     UPROPERTY() TObjectPtr<UPointLightComponent> SwordLight;
     UPROPERTY() TObjectPtr<UPointLightComponent> ImpactLight;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SwordInlay;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Blade;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> ImpactMaterial;
     UPROPERTY() TArray<TObjectPtr<USceneComponent>> Visuals;
     UPROPERTY() TArray<TObjectPtr<UMaterialInterface>> OriginalEnemyMaterials;

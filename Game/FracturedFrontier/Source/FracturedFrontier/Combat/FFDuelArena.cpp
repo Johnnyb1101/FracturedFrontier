@@ -14,6 +14,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Persistence/FFCombatSaveGame.h"
 #include "Player/FFPlayerState.h"
+#include "Workshop/FFWorkshop.h"
 
 namespace
 {
@@ -109,7 +110,12 @@ void AFFDuelArena::BeginPlay()
         HUD->AddToViewport();
     }
     ResetArena();
-    if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
+    if (Workshop)
+    {
+        Slot = TEXT("FF_Test_Workshop");
+        Workshop->Initialize(*this);
+    }
+    else if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
     {
         Notify(TEXT("Press L before dueling to continue your saved progress."));
         FeedbackTime = 30.f;
@@ -136,6 +142,10 @@ void AFFDuelArena::EndPlay(const EEndPlayReason::Type Reason)
 void AFFDuelArena::ResetArena(float Health)
 {
     Round = EFFDuelState::Ready;
+    if (Workshop)
+    {
+        Workshop->ClosePack();
+    }
     bShowSkills = false;
     AttackNumber = 0;
     NextAttack = .4f;
@@ -164,6 +174,10 @@ void AFFDuelArena::Challenge()
     // Rematches replenish both fighters. A restored challenge keeps the saved health.
     ResetArena(Round == EFFDuelState::Ready ? PlayerCombat->GetHealth() : -1.f);
     Round = EFFDuelState::Fighting;
+    if (Workshop)
+    {
+        Workshop->RefreshSites();
+    }
     Notify(TEXT("Watch the windup. Guard just before impact to parry."));
 }
 
@@ -292,9 +306,18 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         if (Key == EKeys::P) { ToggleSkills(); }
         else if (Key == EKeys::K) { Save(); }
         else if (Key == EKeys::L) { Load(); }
-        else { Purchase(Key); }
+        else if (Workshop && Key == EKeys::J) { Save(true); }
+        else if (Workshop && Key == EKeys::O) { Load(true); }
+        else if (!Workshop || !Workshop->HandleKey(Key, MakeArrayView(SpecialtyKeys).IndexOfByKey(Key)))
+        {
+            Purchase(Key);
+        }
     }
     MenuKeys.Reset();
+    if (Workshop)
+    {
+        Workshop->Update(DeltaSeconds);
+    }
 
     if (CanFight())
     {
@@ -315,8 +338,9 @@ void AFFDuelArena::Tick(float DeltaSeconds)
     HUDDelay -= DeltaSeconds;
     if (HUD && HUDDelay <= 0.f)
     {
+        const bool bGuide = Workshop && !bShowSkills && (Round == EFFDuelState::Ready || Round == EFFDuelState::Won);
         HUD->Refresh(Round, *PlayerCombat, *EnemyCombat, State->GetProgression(), bShowSkills,
-            FeedbackTime > 0.f ? Feedback : FString());
+            FeedbackTime > 0.f ? Feedback : bGuide ? Workshop->GetGuide() : FString(), Workshop != nullptr);
         HUDDelay = 1.f / 30.f;
     }
 }
@@ -332,6 +356,10 @@ void AFFDuelArena::OnResult(UFFCombatComponent* Attacker, UFFCombatComponent* De
     if (bDealt && (Result == EFFCombatResult::Hit || Result == EFFCombatResult::Killed))
     {
         State->RecordSwordHit();
+        if (Workshop)
+        {
+            State->EditInventory().WearSword();
+        }
     }
     if (!bDealt && (Result == EFFCombatResult::Blocked || Result == EFFCombatResult::Parried))
     {
@@ -363,11 +391,22 @@ void AFFDuelArena::OnResult(UFFCombatComponent* Attacker, UFFCombatComponent* De
         {
             const bool bFirst = State->TryClaimCombatVictory(FFFProgression::DuelVictoryId());
             bShowSkills = bFirst;
-            Notify(bFirst ? TEXT("Victory! Spend your two skill points.") : TEXT("Victory! First win reward already claimed."));
+            if (Workshop && bFirst)
+            {
+                Notify(TEXT("Victory! +2 points. Loot the Warden chest."));
+            }
+            else
+            {
+                Notify(bFirst ? TEXT("Victory! Spend your two skill points.") : TEXT("Victory! First win reward already claimed."));
+            }
         }
         else
         {
             Notify(TEXT("Defeated. You keep your skills and equipment."));
+        }
+        if (Workshop)
+        {
+            Workshop->RefreshSites();
         }
         break;
     }
@@ -375,7 +414,17 @@ void AFFDuelArena::OnResult(UFFCombatComponent* Attacker, UFFCombatComponent* De
 
 void AFFDuelArena::RefreshBonuses()
 {
-    const FFFCombatBonuses Bonuses = State->GetProgression().GetCombatBonuses();
+    FFFCombatBonuses Bonuses = State->GetProgression().GetCombatBonuses();
+    if (Workshop)
+    {
+        const auto& Items = State->GetInventory();
+        Bonuses.DamageBonus += Items.GetDamageBonus();
+        Bonuses.MaxStaminaBonus += Workshop->GetStaminaBonus();
+        if (auto* Appearance = Player->FindComponentByClass<UFFDuelPresentation>())
+        {
+            Appearance->SetPlayerSwordQuality(Items.IsEquipped() ? Items.GetQuality() : 0);
+        }
+    }
     PlayerCombat->SetBonuses(Bonuses.DamageBonus, Bonuses.MaxStaminaBonus, Bonuses.MaxHealthBonus);
 }
 
@@ -385,6 +434,10 @@ void AFFDuelArena::ToggleSkills()
     {
         Notify(TEXT("Choose skills between bouts."));
         return;
+    }
+    if (Workshop)
+    {
+        Workshop->ClosePack();
     }
     bShowSkills = !bShowSkills;
     HUDDelay = 0.f;
@@ -415,22 +468,32 @@ void AFFDuelArena::Purchase(FKey Key)
     }
 }
 
-void AFFDuelArena::Save()
+void AFFDuelArena::Save(bool bRecovery)
 {
     if (Round == EFFDuelState::Fighting || Round == EFFDuelState::Lost || !IsValid(PlayerCombat) || !PlayerCombat->IsIdle())
     {
         Notify(TEXT("Save while standing safely between bouts."));
         return;
     }
+    if (Workshop)
+    {
+        Workshop->Save(bRecovery);
+        return;
+    }
     const bool bSaved = State.IsValid() && UFFCombatSaveGame::SaveDuel(*State.Get(), PlayerCombat->GetHealth(), BaseHealth, Slot);
     Notify(bSaved ? TEXT("Duel progress saved.") : TEXT("Cannot save. Load an existing duel first."));
 }
 
-void AFFDuelArena::Load()
+void AFFDuelArena::Load(bool bRecovery)
 {
     if (Round == EFFDuelState::Fighting)
     {
         Notify(TEXT("Load between bouts."));
+        return;
+    }
+    if (Workshop)
+    {
+        Workshop->Load(bRecovery);
         return;
     }
     float Health;
