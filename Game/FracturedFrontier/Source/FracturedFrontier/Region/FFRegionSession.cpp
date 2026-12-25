@@ -110,6 +110,7 @@ void AFFRegionSession::BeginPlay()
     }
     InitializeDay();
     WorldId = FGuid::NewGuid();
+    AddTickPrerequisiteActor(PC.Get());
     EnableInput(PC.Get());
     for (const FKey& Key : {EKeys::R, EKeys::V, EKeys::I, EKeys::K, EKeys::L, EKeys::J, EKeys::O,
         EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Z, EKeys::X,
@@ -147,7 +148,7 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 
 void AFFRegionSession::QueueKey(FKey Key)
 {
-    if (bReady && !Mine->IsFighting() && TransitionFrame != GFrameCounter)
+    if (bReady && !Mine->IsBusy() && TransitionFrame != GFrameCounter)
     {
         PendingKeys.AddUnique(Key);
     }
@@ -165,6 +166,20 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     FeedbackTime = FMath::Max(0.f, FeedbackTime - DeltaSeconds);
     UpdateTime(DeltaSeconds);
     RefreshTime -= DeltaSeconds;
+    // Resolve C after this input frame's movement bindings, before either combatant ticks.
+    if (bRollRequested)
+    {
+        bRollRequested = false;
+        if (!bBuilding && !bSpecialties && !bAtForge && !OpenChest.IsValid() && !OpenAnchor.IsValid()
+            && TransitionFrame != GFrameCounter && !Mine->IsRolling())
+        {
+            if (!Mine->Dodge())
+            {
+                Notify(TEXT("Cannot roll   /   Release guard, recover and check stamina"));
+            }
+            RefreshTime = 0.f;
+        }
+    }
     UpdateMine(DeltaSeconds);
     if ((OpenAnchor.IsValid() && !Camp->InReach(*OpenAnchor.Get()))
         || (bAtForge && !InReach(*Forge)) || (OpenChest.IsValid() && !Camp->InReach(*OpenChest.Get())))
@@ -197,7 +212,7 @@ void AFFRegionSession::CloseMenu()
 
 void AFFRegionSession::HandleKey(FKey Key)
 {
-    if (!State->HasAuthority() || Mine->IsFighting() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
+    if (!State->HasAuthority() || Mine->IsBusy() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
     {
         return;
     }
@@ -387,7 +402,7 @@ bool AFFRegionSession::InReach(const AActor& Site) const
 
 EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshopSite& Site)
 {
-    if (!bReady || Mine->IsFighting() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !Player.IsValid() || !User.HasAuthority()
         || !Sites.Contains(&Site))
     {
@@ -431,7 +446,7 @@ EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshop
 
 EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPiece& Piece)
 {
-    if (!bReady || Mine->IsFighting() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !User.HasAuthority() || !Camp->InReach(Piece))
     {
         return EFFInteractionResult::InvalidState;
@@ -606,7 +621,7 @@ void AFFRegionSession::DescribeRoute(FFFRegionView& View) const
 void AFFRegionSession::DescribeMenu(FFFRegionView& View)
 {
     const auto& Items = State->GetInventory();
-    if (bSpecialties) { return; }
+    if (bSpecialties || Mine->IsRolling()) { return; }
     if (bBuilding)
     {
         View.Title = FString::Printf(TEXT("BUILD   /   %s"), PieceNames[static_cast<int32>(SelectedPiece)]);
@@ -693,8 +708,12 @@ void AFFRegionSession::Refresh()
     DescribeProgress(View);
     DescribeMenu(View);
     DescribeMine(View);
+    if (View.Title.IsEmpty() && !Mine->IsFighting())
+    {
+        View.Bearing += FString::Printf(TEXT("     /     [ C ]  Roll     Stamina  %d"), FMath::FloorToInt(Mine->Stamina()));
+    }
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
-    Sword->SetVisibility(State->GetInventory().IsEquipped() && !Mine->IsFighting());
+    Sword->SetVisibility(State->GetInventory().IsEquipped() && !Mine->IsBusy());
     HUD->Display(View, State->GetInventory(), Camp->Home);
 }
 
@@ -745,7 +764,7 @@ namespace
 
 bool AFFRegionSession::Save(bool bRecovery)
 {
-    if (!State->HasAuthority() || Mine->IsFighting() || RockfallTime > 0.f
+    if (!State->HasAuthority() || Mine->IsBusy() || RockfallTime > 0.f
         || !Player->GetCharacterMovement()->IsMovingOnGround()
         || !IsSafePosition(Player->GetActorLocation()))
     {

@@ -2,6 +2,7 @@
 
 #include "Combat/FFCombatComponent.h"
 #include "Combat/FFDuelPresentation.h"
+#include "Combat/FFRollPresentation.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -56,6 +57,8 @@ void UFFMineEncounter::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFP
     Player = &LocalPlayer;
     State = &LocalState;
     PlayerCombat = EquipCombat(LocalPlayer, false);
+    PlayerCombat->AddTickPrerequisiteActor(GetOwner());
+    RollPresentation = UFFRollPresentation::Create(*PlayerCombat);
     PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnCombatResult);
     LocalPlayer.GetCharacterMovement()->AddTickPrerequisiteActor(GetOwner());
 }
@@ -67,6 +70,7 @@ void UFFMineEncounter::EndPlay(const EEndPlayReason::Type Reason)
     {
         Player->GetCharacterMovement()->RemoveTickPrerequisiteActor(GetOwner());
     }
+    if (IsValid(RollPresentation)) { RollPresentation->DestroyComponent(); }
     if (IsValid(PlayerCombat))
     {
         PlayerCombat->OnCombatResult.RemoveAll(this);
@@ -86,7 +90,7 @@ void UFFMineEncounter::SetPreparation(float ExtraStamina, float ExtraHealth, boo
 
 bool UFFMineEncounter::Start(bool bNight)
 {
-    if (bFighting || PendingOutcome != EFFMineOutcome::None || !Player.IsValid() || !State.IsValid()
+    if (IsBusy() || PendingOutcome != EFFMineOutcome::None || !Player.IsValid() || !State.IsValid()
         || !State->HasAuthority() || !IsValid(PlayerCombat) || !PlayerCombat->IsAlive() || !OpponentClass
         || !Player->GetCharacterMovement()->IsMovingOnGround())
     {
@@ -120,6 +124,7 @@ bool UFFMineEncounter::Start(bool bNight)
     EnemyMovement->bOrientRotationToMovement = false;
     EnemyMovement->AddTickPrerequisiteActor(GetOwner());
     EnemyCombat = EquipCombat(*Enemy.Get(), true);
+    EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
     ShowCombat(*Enemy.Get(), EnemyCombat, true);
 
     auto* PlayerMovement = Player->GetCharacterMovement();
@@ -173,17 +178,17 @@ void UFFMineEncounter::Guard(bool bHeld)
     }
 }
 
-void UFFMineEncounter::Dodge()
+bool UFFMineEncounter::Dodge()
 {
-    if (CanControlFight())
-    {
-        FVector Direction = Player->GetPendingMovementInputVector();
-        if (Direction.IsNearlyZero())
-        {
-            Direction = Player->GetLastMovementInputVector();
-        }
-        PlayerCombat->TryDodge(Direction);
-    }
+    // Read this frame's input before CharacterMovement consumes it. A released key
+    // must not turn a neutral back roll into a roll in the previous direction.
+    return Player.IsValid() && IsValid(PlayerCombat) && PendingOutcome == EFFMineOutcome::None
+        && (!bFighting || CanControlFight()) && PlayerCombat->TryDodge(Player->GetPendingMovementInputVector());
+}
+
+bool UFFMineEncounter::IsRolling() const
+{
+    return IsValid(PlayerCombat) && PlayerCombat->IsRollCommitted();
 }
 
 void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
@@ -314,7 +319,7 @@ void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
             Movement->DisableMovement();
             bPlayerMovementDisabled = true;
         }
-        else if (IsValid(PlayerCombat))
+        else if (IsValid(PlayerCombat) && !(Outcome == EFFMineOutcome::Retreat && IsRolling()))
         {
             PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
         }

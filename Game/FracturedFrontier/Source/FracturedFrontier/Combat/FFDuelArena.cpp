@@ -2,6 +2,7 @@
 
 #include "Combat/FFCombatComponent.h"
 #include "Combat/FFDuelHUD.h"
+#include "Combat/FFRollPresentation.h"
 #include "Combat/FFDuelPresentation.h"
 #include "Components/CapsuleComponent.h"
 #include "EnhancedInputComponent.h"
@@ -83,7 +84,11 @@ void AFFDuelArena::BeginPlay()
     Movement->AddTickPrerequisiteActor(this);
     Player->GetCharacterMovement()->AddTickPrerequisiteActor(this);
     PlayerCombat = Equip(*Player.Get(), false);
+    AddTickPrerequisiteActor(PC.Get());
+    PlayerCombat->AddTickPrerequisiteActor(this);
+    UFFRollPresentation::Create(*PlayerCombat);
     EnemyCombat = Equip(*Enemy.Get(), true);
+    EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
     BaseHealth = PlayerCombat->GetMaxHealth();
     PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnResult);
 
@@ -247,19 +252,7 @@ void AFFDuelArena::ReleaseGuard()
 
 void AFFDuelArena::Dodge()
 {
-    if (!CanFight())
-    {
-        return;
-    }
-    FVector Direction = Player->GetPendingMovementInputVector();
-    if (Direction.IsNearlyZero())
-    {
-        Direction = Player->GetLastMovementInputVector();
-    }
-    if (!PlayerCombat->TryDodge(Direction))
-    {
-        Notify(TEXT("Dodge unavailable. Release guard or recover."));
-    }
+    bRollRequested = CanFight() && !PlayerCombat->IsRollCommitted();
 }
 
 void AFFDuelArena::UpdateOpponent(float DeltaSeconds)
@@ -338,6 +331,14 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         Workshop->Update(DeltaSeconds);
     }
 
+    if (bRollRequested)
+    {
+        bRollRequested = false;
+        if (CanFight() && !PlayerCombat->TryDodge(Player->GetPendingMovementInputVector()))
+        {
+            Notify(TEXT("Roll unavailable. Release guard or recover."));
+        }
+    }
     if (CanFight())
     {
         UpdateOpponent(DeltaSeconds);

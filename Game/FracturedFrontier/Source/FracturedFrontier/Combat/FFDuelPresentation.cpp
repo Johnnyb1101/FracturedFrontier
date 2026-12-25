@@ -43,8 +43,6 @@ UFFDuelPresentation::UFFDuelPresentation()
         "/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Guard(TEXT(
         "/Game/Characters/Mannequins/Anims/Pistol/MF_Pistol_Idle_ADS.MF_Pistol_Idle_ADS"));
-    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Dodge(TEXT(
-        "/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Stagger(TEXT(
         "/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01"));
 
@@ -56,7 +54,6 @@ UFFDuelPresentation::UFFDuelPresentation()
     LightStrike = Light.Object;
     HeavyStrike = Heavy.Object;
     GuardPose = Guard.Object;
-    DodgePose = Dodge.Object;
     StaggerPose = Stagger.Object;
 }
 
@@ -329,11 +326,6 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     {
         Pose = GuardPose;
         Sample = .23f + .10f * FMath::Sin(GetWorld()->GetTimeSeconds() * 2.7f);
-    }
-    else if (Phase == EFFCombatPhase::Dodge)
-    {
-        Pose = DodgePose;
-        Sample = FMath::Lerp(.06f, .90f, Progress);
     }
     else if (Phase == EFFCombatPhase::Stagger)
     {

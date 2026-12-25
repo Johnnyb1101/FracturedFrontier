@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "FracturedFrontierCharacter.h"
+#include "Combat/FFCombatComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "Camera/CameraComponent.h"
@@ -95,9 +96,20 @@ void AFracturedFrontierCharacter::UnPossessed()
 	Super::UnPossessed();
 }
 
+bool AFracturedFrontierCharacter::IsRolling() const
+{
+	const auto* Combat = FindComponentByClass<UFFCombatComponent>();
+	return Combat && Combat->IsRollCommitted();
+}
+
+bool AFracturedFrontierCharacter::CanJumpInternal_Implementation() const
+{
+	return !IsRolling() && Super::CanJumpInternal_Implementation();
+}
+
 void AFracturedFrontierCharacter::StartSprint()
 {
-	if (WalkSpeedBeforeSprint.IsSet())
+	if (WalkSpeedBeforeSprint.IsSet() || IsRolling())
 	{
 		return;
 	}
@@ -208,7 +220,7 @@ void AFracturedFrontierCharacter::Look(const FInputActionValue& Value)
 
 void AFracturedFrontierCharacter::DoMove(float Right, float Forward)
 {
-	if (GetController() != nullptr)
+	if (GetController() != nullptr && !IsRolling())
 	{
 		// find out which way is forward
 		const FRotator Rotation = GetController()->GetControlRotation();

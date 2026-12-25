@@ -68,7 +68,6 @@ private:
     UPROPERTY() TObjectPtr<UAnimSequence> LightStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> HeavyStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> GuardPose;
-    UPROPERTY() TObjectPtr<UAnimSequence> DodgePose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
     UPROPERTY() TObjectPtr<UAnimSequence> CurrentPose;
     UPROPERTY() TObjectPtr<UAnimMontage> CurrentMontage;

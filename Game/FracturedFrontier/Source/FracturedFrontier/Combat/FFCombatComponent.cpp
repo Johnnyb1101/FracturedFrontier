@@ -26,10 +26,25 @@ namespace
     constexpr float DodgeCost = 28.f;
     constexpr float DodgeDuration = .40f;
     constexpr float DodgeDistance = 180.f;
+    constexpr float DodgeRecovery = .20f;
+    // Accumulating frame deltas as floats can undershoot an exact boundary by a fraction of a microsecond.
+    constexpr float DodgeClockTolerance = .0000005f;
     constexpr float BladeRadius = 10.f;
     constexpr float HalfArc = 60.f;
     constexpr float HiltDistance = 40.f;
     const FVector ChestOffset(0, 0, 12);
+
+    bool InDodgeWindow(float Age)
+    {
+        return Age + DodgeClockTolerance >= .04f && Age + DodgeClockTolerance < .28f;
+    }
+
+    bool CanMoveRoll(const ACharacter& Character)
+    {
+        const auto* Movement = Character.GetCharacterMovement();
+        // Unpossessed characters can still be in MOVE_None before the world starts.
+        return Movement->IsMovingOnGround() || (!Character.HasActorBegunPlay() && Movement->MovementMode == MOVE_None);
+    }
 
     FVector BladeDirection(const FVector& Forward, float Alpha)
     {
@@ -74,6 +89,7 @@ void UFFCombatComponent::SetDamageBonus(float DamageBonus)
 
 void UFFCombatComponent::ResetCombat(float NewHealth)
 {
+    DodgeTickTime = -1.;
     EnterPhase(EFFCombatPhase::Idle);
     Health = NewHealth < 0.f ? MaxHealth : NewHealth == 0.f ? 1.f : FMath::Min(NewHealth, MaxHealth);
     Stamina = MaxStamina;
@@ -173,20 +189,53 @@ bool UFFCombatComponent::TryDodge(FVector WorldDirection)
     {
         return false;
     }
+    ACharacter* Character = CastChecked<ACharacter>(GetOwner());
+    if (!CanMoveRoll(*Character))
+    {
+        return false;
+    }
     Spend(DodgeCost);
+    DodgeTickTime = -1.;
     DodgeDirection = WorldDirection.GetSafeNormal2D();
     if (DodgeDirection.IsNearlyZero())
     {
         DodgeDirection = -GetOwner()->GetActorForwardVector().GetSafeNormal2D();
     }
-    CastChecked<ACharacter>(GetOwner())->GetCharacterMovement()->StopMovementImmediately();
+    Character->StopJumping();
+    Character->ConsumeMovementInputVector();
+    Character->GetCharacterMovement()->StopMovementImmediately();
     EnterPhase(EFFCombatPhase::Dodge, DodgeDuration);
     return true;
 }
 
+void UFFCombatComponent::MoveRoll(float Seconds)
+{
+    ACharacter* Character = CastChecked<ACharacter>(GetOwner());
+    auto* Movement = Character->GetCharacterMovement();
+    const FVector Velocity = DodgeDirection * (DodgeDistance / DodgeDuration);
+    // Short swept moves let CharacterMovement follow changing ramps and stop driving at a ledge.
+    while (Seconds > 0.f && IsDodging() && CanMoveRoll(*Character))
+    {
+        const float Step = FMath::Min(Seconds, .025f);
+        Seconds -= Step;
+        Movement->MoveSmooth(Velocity, Step);
+        if (Movement->IsMovingOnGround())
+        {
+            Movement->FindFloor(Character->GetActorLocation(), Movement->CurrentFloor, false);
+            if (!Movement->CurrentFloor.IsWalkableFloor())
+            {
+                Movement->SetMovementMode(MOVE_Falling);
+                break;
+            }
+            Movement->AdjustFloorHeight();
+            Movement->SetBaseFromFloor(Movement->CurrentFloor);
+        }
+    }
+}
+
 bool UFFCombatComponent::IsInvulnerable() const
 {
-    return IsDodging() && PhaseTime >= .04f && PhaseTime < .28f;
+    return IsDodging() && InDodgeWindow(PhaseTime);
 }
 
 void UFFCombatComponent::Interrupt(float Seconds)
@@ -214,6 +263,11 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
 void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, TickFunction);
+    if (IsDodging())
+    {
+        DodgeTickTime = GetWorld()->GetTimeSeconds();
+        DodgeAgeAtFrameStart = PhaseTime;
+    }
     // Consume each crossed phase, even when the whole active window falls between frames.
     const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
     float Remaining = DeltaTime;
@@ -228,14 +282,15 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
         {
             const FVector Start = FMath::Lerp(Origin, PreviousOrigin, (Remaining + Step) / DeltaTime);
             const FVector End = FMath::Lerp(Origin, PreviousOrigin, Remaining / DeltaTime);
-            SweepBlade(Before, GetPhaseProgress(), Start, End);
+            SweepBlade(Before, GetPhaseProgress(), Start, End, DeltaTime - Remaining - Step, Step);
         }
         else if (IsDodging())
         {
-            GetOwner()->AddActorWorldOffset(DodgeDirection * (DodgeDistance * Step / DodgeDuration), true);
+            MoveRoll(Step);
         }
 
-        if (PhaseDuration > 0.f && PhaseTime >= PhaseDuration)
+        const float Tolerance = IsRollCommitted() ? DodgeClockTolerance : 0.f;
+        if (PhaseDuration > 0.f && PhaseTime + Tolerance >= PhaseDuration)
         {
             const FFFSwordStrike& Attack = Strike(bHeavyAttack);
             switch (Phase)
@@ -247,7 +302,7 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
                 EnterPhase(EFFCombatPhase::Recovery, Attack.Recovery);
                 break;
             case EFFCombatPhase::Dodge:
-                EnterPhase(EFFCombatPhase::Recovery, .20f);
+                EnterPhase(EFFCombatPhase::Recovery, DodgeRecovery);
                 break;
             default:
                 EnterPhase(EFFCombatPhase::Idle);
@@ -290,7 +345,8 @@ void UFFCombatComponent::GetBladeEndpoints(FVector& Base, FVector& Tip) const
     Tip = Base + Direction * (GetReach() - HiltDistance);
 }
 
-void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin)
+void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
+    float StartOffset, float Seconds)
 {
     // Adjacent radial sphere sweeps overlap at the tip. Never sweep a teleport across the map.
     const double Motion = FVector::Distance(StartOrigin, EndOrigin);
@@ -328,7 +384,7 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
                 continue;
             }
             StruckActors.Add(Target);
-            const EFFCombatResult Result = Defender->ReceiveStrike(*this);
+            const EFFCombatResult Result = Defender->ReceiveStrike(*this, StartOffset + Alpha * Seconds);
             OnCombatResult.Broadcast(this, Defender, Result);
             Defender->OnCombatResult.Broadcast(this, Defender, Result);
             if (Result == EFFCombatResult::Killed)
@@ -343,10 +399,14 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
     }
 }
 
-EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source)
+EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, float ContactOffset)
 {
     HealthDelay = 7.f;
-    if (IsInvulnerable())
+    // A radial sample can precede the end of a long frame by an entire dodge window.
+    // If the defender has yet to tick this frame, PhaseTime is still its starting age.
+    const bool bRolledThisFrame = DodgeTickTime == GetWorld()->GetTimeSeconds();
+    const float RollAge = bRolledThisFrame ? DodgeAgeAtFrameStart : PhaseTime;
+    if ((bRolledThisFrame || IsDodging()) && InDodgeWindow(RollAge + ContactOffset))
     {
         return EFFCombatResult::Dodged;
     }

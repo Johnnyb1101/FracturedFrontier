@@ -10,6 +10,7 @@ class AFracturedFrontierCharacter;
 class AFFPlayerState;
 class UFFCombatComponent;
 class UFFDuelPresentation;
+class UFFRollPresentation;
 enum class EFFCombatResult : uint8;
 
 enum class EFFMineOutcome : uint8 { None, Victory, Death, Retreat };
@@ -27,7 +28,9 @@ public:
     bool Start(bool bNight = false);
     void Strike(bool bHeavy);
     void Guard(bool bHeld);
-    void Dodge();
+    bool Dodge();
+    bool IsRolling() const;
+    bool IsBusy() const { return bFighting || IsRolling(); }
     bool IsFighting() const { return bFighting; }
     bool IsNightFight() const { return bFighting && bNightFight; }
     void Reset(float Health = 100.f);
@@ -60,6 +63,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UFFDuelPresentation> PlayerPresentation;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UFFRollPresentation> RollPresentation;
 
     TWeakObjectPtr<AFracturedFrontierCharacter> Player;
     TWeakObjectPtr<AFFPlayerState> State;

@@ -55,6 +55,8 @@ public:
     bool IsHeavyAttack() const { return bSwordAction && bHeavyAttack; }
     bool IsGuarding() const { return Phase == EFFCombatPhase::Guard; }
     bool IsDodging() const { return Phase == EFFCombatPhase::Dodge; }
+    bool IsRollCommitted() const { return IsDodging() || (Phase == EFFCombatPhase::Recovery && !bSwordAction); }
+    FVector GetDodgeDirection() const { return IsRollCommitted() ? DodgeDirection : FVector::ZeroVector; }
     bool IsInvulnerable() const;
     bool IsParrying() const;
     void GetBladeEndpoints(FVector& Base, FVector& Tip) const;
@@ -72,8 +74,10 @@ private:
     bool CanStart(float Cost) const;
     void Spend(float Cost);
     void AdvanceClocks(float Seconds);
-    void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin);
-    EFFCombatResult ReceiveStrike(UFFCombatComponent& Source);
+    void MoveRoll(float Seconds);
+    void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
+        float StartOffset, float Seconds);
+    EFFCombatResult ReceiveStrike(UFFCombatComponent& Source, float ContactOffset);
 
     float Health = 100.f;
     float MaxHealth = 100.f;
@@ -95,5 +99,7 @@ private:
     FVector SwingForward = FVector::ForwardVector;
     FVector PreviousOrigin = FVector::ZeroVector;
     FVector DodgeDirection = FVector::ZeroVector;
+    double DodgeTickTime = -1.;
+    float DodgeAgeAtFrameStart = 0.f;
     TSet<TWeakObjectPtr<AActor>> StruckActors;
 };
