@@ -37,6 +37,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFNightPlayTest;
+    friend class FFFRollPlayTest;
     friend class FFFMinePlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
@@ -91,6 +92,7 @@ private:
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;
     float RefreshTime = 0.f;
+    bool bRollRequested = false;
     bool bAtForge = false;
     bool bReady = false;
 

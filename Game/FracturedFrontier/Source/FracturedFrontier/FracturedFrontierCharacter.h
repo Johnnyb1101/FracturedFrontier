@@ -85,6 +85,7 @@ protected:
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
 	virtual void UnPossessed() override;
+	virtual bool CanJumpInternal_Implementation() const override;
 
 protected:
 
@@ -121,6 +122,7 @@ public:
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 
 private:
+	bool IsRolling() const;
 	void StartSprint();
 	void StopSprint();
 	void Interact();

@@ -110,7 +110,7 @@ void AFFRegionSession::WaitAtFire()
 
 EFFInteractionResult AFFRegionSession::UseTablet(AFFPlayerState& User, AFFRegionTablet& Stone)
 {
-    if (!bReady || Mine->IsFighting() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !User.HasAuthority() || !Player.IsValid() || Tablet.Get() != &Stone)
     {
         return EFFInteractionResult::InvalidState;

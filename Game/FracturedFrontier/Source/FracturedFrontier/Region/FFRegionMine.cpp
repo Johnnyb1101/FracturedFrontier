@@ -18,9 +18,14 @@ bool AFFRegionSession::CanChallenge() const
 
 void AFFRegionSession::CombatKey(FKey Key)
 {
-    if (!bReady || !Mine->IsFighting()) { return; }
+    if (!bReady) { return; }
+    if (Key == EKeys::C)
+    {
+        bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
+        return;
+    }
+    if (!Mine->IsFighting()) { return; }
     if (Key == EKeys::RightMouseButton) { Mine->Guard(true); }
-    else if (Key == EKeys::C) { Mine->Dodge(); }
     else { Mine->Strike(Key == EKeys::Q); }
 }
 
@@ -102,7 +107,7 @@ void AFFRegionSession::UpdateMine(float DeltaSeconds)
         RockfallTime = 0.f;
         Notify(TEXT("Clear of the rockfall"));
     }
-    if (!PendingCheckpoint.IsEmpty() && !Mine->IsFighting() && Player->GetCharacterMovement()->IsMovingOnGround()
+    if (!PendingCheckpoint.IsEmpty() && !Mine->IsBusy() && Player->GetCharacterMovement()->IsMovingOnGround()
         && IsSafePosition(P))
     {
         const FString Message = MoveTemp(PendingCheckpoint);
@@ -243,7 +248,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
         View.Conditions = Mine->Cue();
         View.Hint.Reset();
         View.Title = Mine->IsNightFight() ? TEXT("WARDEN   /   Night") : TEXT("WARDEN   /   Day");
-        View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ C ]                 Dodge");
+        View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ C ]                 Dodge roll");
         View.Detail = TEXT("Block just before the hit to parry. Strike while the Warden recovers.");
         View.Footer = TEXT("Leave the chamber to retreat");
         return;
@@ -252,7 +257,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
     {
         View.Conditions = P.X > 6420. && FMath::Abs(P.Y) < 380. ? TEXT("Danger   /   Lethal rockfall past red line")
             : Home.bFieldActive ? TEXT("Mine anchor active   /   Locker at post") : Home.bMineCleared ? TEXT("Mine gallery   /   Look for the teal post") : TEXT("Mine gallery   /   Gold ring marks challenge");
-        if (!bSpecialties && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
+        if (!bSpecialties && !Mine->IsRolling() && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
     }
     if (!OpenAnchor.IsValid()) { return; }
 

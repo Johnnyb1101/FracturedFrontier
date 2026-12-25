@@ -95,6 +95,7 @@ private:
     float HUDDelay = 0.f;
     int32 AttackNumber = 0;
     bool bShowSkills = false;
+    bool bRollRequested = false;
     TArray<FKey, TInlineAllocator<7>> MenuKeys;
 
     void QueueMenuKey(FKey Key);

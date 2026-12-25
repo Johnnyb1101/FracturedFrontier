@@ -85,7 +85,7 @@ void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, c
         break;
     case EFFDuelState::Fighting:
         Title = Player.IsParrying() ? TEXT("PARRY") : Player.IsGuarding() ? TEXT("GUARD")
-            : Player.IsDodging() ? TEXT("DODGE") : Player.GetPhase() == EFFCombatPhase::Stagger ? TEXT("STAGGERED")
+            : Player.IsDodging() ? TEXT("ROLL") : Player.GetPhase() == EFFCombatPhase::Stagger ? TEXT("STAGGERED")
             : Player.GetPhase() == EFFCombatPhase::Recovery ? TEXT("RECOVERING")
             : Player.IsAttacking() ? (Player.IsHeavyAttack() ? TEXT("HEAVY STRIKE") : TEXT("LIGHT STRIKE"))
             : TEXT("DUEL");
@@ -109,7 +109,7 @@ void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, c
     }
     Label(Banner, Title);
     Label(Prompt, Feedback.IsEmpty() ? Action : Feedback);
-    Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      C   Dodge      WASD   Move")
+    Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      C   Roll      WASD   Move")
         : bHome ? TEXT("E   Use     H   Build     M   Routes     I   Pack     F   Duel     P   Skills     K / L   Save / load")
         : bWorkshop ? TEXT("E   Interact      I   Pack      F   Duel / respawn      P   Skills      K   Save      L   Load")
         : TEXT("E   Duel / respawn      P   Skills      K   Save      L   Load"));
