@@ -45,3 +45,6 @@ Thumbs.db
 credentials.json
 secrets.json
 .local/
+
+# Private project documentation (not published)
+/docs/internal/

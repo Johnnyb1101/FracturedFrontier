@@ -6,7 +6,6 @@ Working title for an original dark-fantasy, open-world survival RPG developed in
 
 Phase 0: development environment, design, and repository setup. The Unreal Engine 5.9.0 C++ Third Person template builds and runs on Windows; original gameplay development has not begun.
 
-- [Living design](docs/GAME_DESIGN.md)
 - [Development workflow](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 - [Repository security checklist](docs/REPOSITORY_SECURITY.md)
