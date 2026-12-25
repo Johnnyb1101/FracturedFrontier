@@ -133,6 +133,7 @@ void UFFCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UFFCombatComponent::EnterPhase(EFFCombatPhase Next, float Duration)
 {
+    bRecovered = false;
     Phase = Next;
     PhaseTime = 0.f;
     PhaseDuration = Duration;
@@ -151,6 +152,11 @@ float UFFCombatComponent::GetPhaseProgress() const
 {
     const float Duration = IsGuarding() ? ParryWindow : PhaseDuration;
     return Duration > 0.f ? FMath::Clamp(PhaseTime / Duration, 0.f, 1.f) : 0.f;
+}
+
+float UFFCombatComponent::GetRecoveryRemaining() const
+{
+    return Phase == EFFCombatPhase::Recovery ? FMath::Max(0.f, PhaseDuration - PhaseTime) : 0.f;
 }
 
 bool UFFCombatComponent::CanStart(float Cost) const
@@ -334,6 +340,11 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
                 break;
             case EFFCombatPhase::Dodge:
                 EnterPhase(EFFCombatPhase::Recovery, DodgeRecovery);
+                break;
+            case EFFCombatPhase::Recovery:
+                EnterPhase(EFFCombatPhase::Idle);
+                // A reset or a short stagger can also return to idle between two input updates.
+                bRecovered = true;
                 break;
             default:
                 EnterPhase(EFFCombatPhase::Idle);

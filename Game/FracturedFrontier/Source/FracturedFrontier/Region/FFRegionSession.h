@@ -42,6 +42,7 @@ private:
     friend class FFFNightPlayTest;
     friend class FFFRollPlayTest;
     friend class FFFMinePlayTest;
+    friend class FFFRegionFollowUpPlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
 #endif

@@ -53,6 +53,8 @@ public:
     float GetAttackCost(bool bHeavy) const;
     EFFCombatPhase GetPhase() const { return Phase; }
     float GetPhaseProgress() const;
+    float GetRecoveryRemaining() const;
+    bool IsIdleAfterRecovery() const { return IsIdle() && bRecovered; }
     bool IsAlive() const { return Phase != EFFCombatPhase::Dead; }
     bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
     bool IsAttacking() const { return bSwordAction; }
@@ -102,6 +104,7 @@ private:
     EFFCombatPhase Phase = EFFCombatPhase::Idle;
     float PhaseTime = 0.f;
     float PhaseDuration = 0.f;
+    bool bRecovered = false;
     bool bSwordAction = false;
     bool bHeavyAttack = false;
     FVector SwingForward = FVector::ForwardVector;

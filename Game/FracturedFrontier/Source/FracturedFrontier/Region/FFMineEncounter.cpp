@@ -15,6 +15,8 @@
 namespace
 {
     constexpr float AttackPause = .42f;
+    constexpr float FollowUpWindow = .1f;
+    constexpr float RecoveryTolerance = .0000005f; // Float rounding at the 100 ms boundary.
     constexpr float EnemySpeed = 220.f;
     constexpr double EnemyStartX = 5880.;
     constexpr double WestExitX = 4500.;
@@ -214,11 +216,43 @@ bool UFFMineEncounter::CanControlFight() const
 
 void UFFMineEncounter::Strike(bool bHeavy)
 {
-    if (CanControlFight() && PlayerCombat->IsIdle())
+    if (!CanControlFight() || AwaitingTransition()) { return; }
+    if (PlayerCombat->IsIdle())
     {
+        FollowUp = EFollowUp::None;
         FaceOpponent();
         PlayerCombat->TryAttack(bHeavy);
+        return;
     }
+
+    const float Remaining = PlayerCombat->GetRecoveryRemaining();
+    if (DefenseFrame != GFrameCounter && Remaining > 0.f && Remaining <= FollowUpWindow + RecoveryTolerance)
+    {
+        FollowUp = bHeavy ? EFollowUp::Heavy : EFollowUp::Light;
+    }
+}
+
+void UFFMineEncounter::CancelFollowUpForDefense()
+{
+    FollowUp = EFollowUp::None;
+    DefenseFrame = GFrameCounter;
+}
+
+void UFFMineEncounter::UpdateFollowUp(float DeltaSeconds)
+{
+    if (FollowUp == EFollowUp::None) { return; }
+    if (DeltaSeconds > FollowUpWindow || !Player->IsPlayerControlled() || Player->IsMoveInputIgnored()
+        || !Player->GetCharacterMovement()->IsMovingOnGround() || !EnemyCombat->IsAlive())
+    {
+        FollowUp = EFollowUp::None;
+        return;
+    }
+    if (PlayerCombat->GetPhase() == EFFCombatPhase::Recovery) { return; }
+
+    // Spend once through the normal attack path. Never wait for stamina or a stagger to end.
+    const bool bHeavy = FollowUp == EFollowUp::Heavy;
+    FollowUp = EFollowUp::None;
+    if (PlayerCombat->IsIdleAfterRecovery()) { Strike(bHeavy); }
 }
 
 void UFFMineEncounter::Guard(bool bHeld)
@@ -226,8 +260,10 @@ void UFFMineEncounter::Guard(bool bHeld)
     if (!bHeld)
     {
         if (IsValid(PlayerCombat)) { PlayerCombat->StopGuard(); }
+        return;
     }
-    else if (CanControlFight() && PlayerCombat->StartGuard())
+    CancelFollowUpForDefense();
+    if (CanControlFight() && PlayerCombat->StartGuard())
     {
         FaceOpponent();
     }
@@ -352,7 +388,11 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
         return EFFMineOutcome::Retreat;
     }
 
-    if (AwaitingTransition()) { return EFFMineOutcome::None; }
+    if (AwaitingTransition())
+    {
+        FollowUp = EFollowUp::None;
+        return EFFMineOutcome::None;
+    }
     if (IsSecondPhase())
     {
         const float Contact = Shock.Advance(DeltaSeconds, Player->GetActorLocation());
@@ -367,6 +407,7 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
             }
         }
     }
+    UpdateFollowUp(DeltaSeconds);
     UpdateOpponent(DeltaSeconds);
     if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
     {
@@ -382,6 +423,7 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
 
 void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
 {
+    FollowUp = EFollowUp::None;
     bFighting = false;
     bNightFight = false;
     ClearPlayerPresentation();

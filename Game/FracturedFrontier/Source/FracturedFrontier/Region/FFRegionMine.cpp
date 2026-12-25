@@ -22,6 +22,8 @@ void AFFRegionSession::CombatKey(FKey Key)
     if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()) { return; }
     if (Key == EKeys::C)
     {
+        // A second C during roll recovery cancels a swing but cannot queue another roll.
+        Mine->CancelFollowUpForDefense();
         bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
         return;
     }
