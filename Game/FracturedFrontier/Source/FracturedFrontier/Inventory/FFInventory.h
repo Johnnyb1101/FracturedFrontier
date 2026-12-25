@@ -66,6 +66,7 @@ public:
 
 private:
     friend class UFFWorkshopSaveGame;
+    friend struct FFFRegionSnapshot;
     friend struct FFFHomestead;
 
     FText CheckRequest(int32 ExpectedRevision) const;
