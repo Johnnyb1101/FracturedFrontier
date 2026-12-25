@@ -1,0 +1,96 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "FFCombatComponent.generated.h"
+
+class UFFCombatComponent;
+struct FFFSwordStrike;
+
+enum class EFFCombatPhase : uint8
+{
+    Idle, Windup, Active, Recovery, Guard, Dodge, Stagger, Dead
+};
+
+enum class EFFCombatResult : uint8
+{
+    Hit, Blocked, Parried, GuardBroken, Dodged, Killed
+};
+
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FFFOnCombatResult, UFFCombatComponent*, UFFCombatComponent*, EFFCombatResult);
+DECLARE_MULTICAST_DELEGATE_OneParam(FFFOnCombatDeath, UFFCombatComponent*);
+
+/** Local sword combat. The native clock owns hit windows, independent of animation notifies. */
+UCLASS(ClassGroup=(Combat), meta=(BlueprintSpawnableComponent))
+class FRACTUREDFRONTIER_API UFFCombatComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFFCombatComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
+
+    void ConfigureEnemy() { bEnemy = true; }
+    void SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus = 0.f);
+    void ResetCombat(float NewHealth = -1.f);
+    bool TryAttack(bool bHeavy = false);
+    bool StartGuard();
+    void StopGuard();
+    bool TryDodge(FVector WorldDirection);
+    void Interrupt(float Seconds);
+
+    float GetHealth() const { return Health; }
+    float GetMaxHealth() const { return MaxHealth; }
+    float GetStamina() const { return Stamina; }
+    float GetMaxStamina() const { return MaxStamina; }
+    float GetReach() const { return bEnemy ? 155.f : 160.f; }
+    float GetAttackCost(bool bHeavy) const;
+    EFFCombatPhase GetPhase() const { return Phase; }
+    float GetPhaseProgress() const;
+    bool IsAlive() const { return Phase != EFFCombatPhase::Dead; }
+    bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
+    bool IsAttacking() const { return bSwordAction; }
+    bool IsHeavyAttack() const { return bSwordAction && bHeavyAttack; }
+    bool IsGuarding() const { return Phase == EFFCombatPhase::Guard; }
+    bool IsDodging() const { return Phase == EFFCombatPhase::Dodge; }
+    bool IsInvulnerable() const;
+    bool IsParrying() const;
+    void GetBladeEndpoints(FVector& Base, FVector& Tip) const;
+
+    /** Both participants receive (attacker, defender, outcome). Only the victim receives OnDeath(killer). */
+    FFFOnCombatResult OnCombatResult;
+    FFFOnCombatDeath OnDeath;
+
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+    const FFFSwordStrike& Strike(bool bHeavy) const;
+    void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
+    bool CanStart(float Cost) const;
+    void Spend(float Cost);
+    void AdvanceClocks(float Seconds);
+    void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin);
+    EFFCombatResult ReceiveStrike(UFFCombatComponent& Source);
+
+    float Health = 100.f;
+    float MaxHealth = 100.f;
+    float Stamina = 100.f;
+    float MaxStamina = 100.f;
+    float BonusDamage = 0.f;
+    float StaminaDelay = 0.f;
+    float HealthDelay = 0.f;
+    float ParryCooldown = 0.f;
+    bool bEnemy = false;
+    bool bParryReady = false;
+
+    EFFCombatPhase Phase = EFFCombatPhase::Idle;
+    float PhaseTime = 0.f;
+    float PhaseDuration = 0.f;
+    bool bSwordAction = false;
+    bool bHeavyAttack = false;
+    FVector SwingForward = FVector::ForwardVector;
+    FVector PreviousOrigin = FVector::ZeroVector;
+    FVector DodgeDirection = FVector::ZeroVector;
+    TSet<TWeakObjectPtr<AActor>> StruckActors;
+};

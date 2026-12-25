@@ -1,0 +1,373 @@
+#include "Combat/FFCombatComponent.h"
+
+#include "CollisionQueryParams.h"
+#include "Components/CapsuleComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+
+struct FFFSwordStrike
+{
+    float Windup;
+    float Active;
+    float Recovery;
+    float Damage;
+    float Cost;
+};
+
+namespace
+{
+    constexpr FFFSwordStrike PlayerLight{.18f, .14f, .32f, 24.f, 22.f};
+    constexpr FFFSwordStrike PlayerHeavy{.46f, .20f, .48f, 44.f, 38.f};
+    constexpr FFFSwordStrike EnemyLight{.70f, .20f, .56f, 18.f, 16.f};
+    constexpr FFFSwordStrike EnemyHeavy{1.05f, .26f, .74f, 31.f, 28.f};
+    constexpr float GuardCost = 5.f;
+    constexpr float ParryWindow = .20f;
+    constexpr float DodgeCost = 28.f;
+    constexpr float DodgeDuration = .40f;
+    constexpr float DodgeDistance = 180.f;
+    constexpr float BladeRadius = 10.f;
+    constexpr float HalfArc = 60.f;
+    constexpr float HiltDistance = 40.f;
+    const FVector ChestOffset(0, 0, 12);
+
+    FVector BladeDirection(const FVector& Forward, float Alpha)
+    {
+        return Forward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), FVector::UpVector);
+    }
+}
+
+UFFCombatComponent::UFFCombatComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+const FFFSwordStrike& UFFCombatComponent::Strike(bool bHeavy) const
+{
+    if (bEnemy)
+    {
+        return bHeavy ? EnemyHeavy : EnemyLight;
+    }
+    return bHeavy ? PlayerHeavy : PlayerLight;
+}
+
+float UFFCombatComponent::GetAttackCost(bool bHeavy) const
+{
+    return Strike(bHeavy).Cost;
+}
+
+void UFFCombatComponent::SetBonuses(float DamageBonus, float MaxStaminaBonus, float MaxHealthBonus)
+{
+    BonusDamage = FMath::Max(0.f, DamageBonus);
+    MaxStamina = 100.f + FMath::Max(0.f, MaxStaminaBonus);
+    MaxHealth = 100.f + FMath::Max(0.f, MaxHealthBonus);
+    Stamina = FMath::Min(Stamina, MaxStamina);
+    Health = FMath::Min(Health, MaxHealth);
+}
+
+void UFFCombatComponent::ResetCombat(float NewHealth)
+{
+    EnterPhase(EFFCombatPhase::Idle);
+    Health = NewHealth < 0.f ? MaxHealth : NewHealth == 0.f ? 1.f : FMath::Min(NewHealth, MaxHealth);
+    Stamina = MaxStamina;
+    StaminaDelay = ParryCooldown = 0.f;
+    HealthDelay = 7.f;
+}
+
+void UFFCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    ResetCombat();
+    Super::EndPlay(EndPlayReason);
+}
+
+void UFFCombatComponent::EnterPhase(EFFCombatPhase Next, float Duration)
+{
+    Phase = Next;
+    PhaseTime = 0.f;
+    PhaseDuration = Duration;
+    bParryReady = false;
+    if (Next != EFFCombatPhase::Active)
+    {
+        StruckActors.Reset();
+    }
+    if (Next != EFFCombatPhase::Active && Next != EFFCombatPhase::Recovery)
+    {
+        bSwordAction = Next == EFFCombatPhase::Windup;
+    }
+}
+
+float UFFCombatComponent::GetPhaseProgress() const
+{
+    const float Duration = IsGuarding() ? ParryWindow : PhaseDuration;
+    return Duration > 0.f ? FMath::Clamp(PhaseTime / Duration, 0.f, 1.f) : 0.f;
+}
+
+bool UFFCombatComponent::CanStart(float Cost) const
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    return IsIdle() && Stamina >= Cost && IsValid(Character) && Character->HasAuthority()
+        && !Character->GetCharacterMovement()->IsFalling();
+}
+
+void UFFCombatComponent::Spend(float Cost)
+{
+    Stamina = FMath::Max(0.f, Stamina - Cost);
+    StaminaDelay = .65f;
+    HealthDelay = 7.f;
+}
+
+bool UFFCombatComponent::TryAttack(bool bHeavy)
+{
+    const FFFSwordStrike& Attack = Strike(bHeavy);
+    if (!CanStart(Attack.Cost))
+    {
+        return false;
+    }
+    Spend(Attack.Cost);
+    bHeavyAttack = bHeavy;
+    SwingForward = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
+    PreviousOrigin = GetOwner()->GetActorLocation() + ChestOffset;
+    EnterPhase(EFFCombatPhase::Windup, Attack.Windup);
+    return true;
+}
+
+bool UFFCombatComponent::StartGuard()
+{
+    if (!CanStart(GuardCost))
+    {
+        return false;
+    }
+    Spend(GuardCost);
+    EnterPhase(EFFCombatPhase::Guard);
+    bParryReady = ParryCooldown <= 0.f;
+    if (bParryReady)
+    {
+        ParryCooldown = .75f;
+    }
+    return true;
+}
+
+void UFFCombatComponent::StopGuard()
+{
+    if (IsGuarding())
+    {
+        EnterPhase(EFFCombatPhase::Idle);
+    }
+}
+
+bool UFFCombatComponent::IsParrying() const
+{
+    return IsGuarding() && bParryReady && PhaseTime < ParryWindow;
+}
+
+bool UFFCombatComponent::TryDodge(FVector WorldDirection)
+{
+    if (!CanStart(DodgeCost) || WorldDirection.ContainsNaN())
+    {
+        return false;
+    }
+    Spend(DodgeCost);
+    DodgeDirection = WorldDirection.GetSafeNormal2D();
+    if (DodgeDirection.IsNearlyZero())
+    {
+        DodgeDirection = -GetOwner()->GetActorForwardVector().GetSafeNormal2D();
+    }
+    CastChecked<ACharacter>(GetOwner())->GetCharacterMovement()->StopMovementImmediately();
+    EnterPhase(EFFCombatPhase::Dodge, DodgeDuration);
+    return true;
+}
+
+bool UFFCombatComponent::IsInvulnerable() const
+{
+    return IsDodging() && PhaseTime >= .04f && PhaseTime < .28f;
+}
+
+void UFFCombatComponent::Interrupt(float Seconds)
+{
+    if (IsAlive() && Seconds > 0.f)
+    {
+        EnterPhase(EFFCombatPhase::Stagger, Seconds);
+    }
+}
+
+void UFFCombatComponent::AdvanceClocks(float Seconds)
+{
+    if (IsIdle())
+    {
+        const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
+        Stamina = FMath::Min(MaxStamina, Stamina + Rest * 26.f);
+        const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
+        Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
+    }
+    StaminaDelay = FMath::Max(0.f, StaminaDelay - Seconds);
+    HealthDelay = FMath::Max(0.f, HealthDelay - Seconds);
+    ParryCooldown = FMath::Max(0.f, ParryCooldown - Seconds);
+}
+
+void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, TickFunction);
+    // Consume each crossed phase, even when the whole active window falls between frames.
+    const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
+    float Remaining = DeltaTime;
+    while (Remaining > 0.f && IsAlive())
+    {
+        const float Step = PhaseDuration > 0.f ? FMath::Min(Remaining, PhaseDuration - PhaseTime) : Remaining;
+        const float Before = GetPhaseProgress();
+        AdvanceClocks(Step);
+        PhaseTime += Step;
+        Remaining -= Step;
+        if (Phase == EFFCombatPhase::Active)
+        {
+            const FVector Start = FMath::Lerp(Origin, PreviousOrigin, (Remaining + Step) / DeltaTime);
+            const FVector End = FMath::Lerp(Origin, PreviousOrigin, Remaining / DeltaTime);
+            SweepBlade(Before, GetPhaseProgress(), Start, End);
+        }
+        else if (IsDodging())
+        {
+            GetOwner()->AddActorWorldOffset(DodgeDirection * (DodgeDistance * Step / DodgeDuration), true);
+        }
+
+        if (PhaseDuration > 0.f && PhaseTime >= PhaseDuration)
+        {
+            const FFFSwordStrike& Attack = Strike(bHeavyAttack);
+            switch (Phase)
+            {
+            case EFFCombatPhase::Windup:
+                EnterPhase(EFFCombatPhase::Active, Attack.Active);
+                break;
+            case EFFCombatPhase::Active:
+                EnterPhase(EFFCombatPhase::Recovery, Attack.Recovery);
+                break;
+            case EFFCombatPhase::Dodge:
+                EnterPhase(EFFCombatPhase::Recovery, .20f);
+                break;
+            default:
+                EnterPhase(EFFCombatPhase::Idle);
+                break;
+            }
+        }
+    }
+    PreviousOrigin = Origin;
+}
+
+void UFFCombatComponent::GetBladeEndpoints(FVector& Base, FVector& Tip) const
+{
+    const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
+    const FVector Forward = IsAttacking() ? SwingForward : GetOwner()->GetActorForwardVector();
+    const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
+    const FVector Rest = (Forward + Right * .55 - FVector::UpVector * .35).GetSafeNormal();
+    FVector Direction = Rest;
+    if (IsGuarding())
+    {
+        Base = Origin + Forward * 35 + Right * 30;
+        Direction = (FVector::UpVector - Right).GetSafeNormal();
+    }
+    else
+    {
+        const float Progress = GetPhaseProgress();
+        if (Phase == EFFCombatPhase::Windup)
+        {
+            Direction = FMath::Lerp(Rest, BladeDirection(Forward, 0.f), Progress).GetSafeNormal();
+        }
+        else if (Phase == EFFCombatPhase::Active)
+        {
+            Direction = BladeDirection(Forward, Progress);
+        }
+        else if (IsAttacking())
+        {
+            Direction = FMath::Lerp(BladeDirection(Forward, 1.f), Rest, Progress).GetSafeNormal();
+        }
+        Base = Origin + Direction * HiltDistance;
+    }
+    Tip = Base + Direction * (GetReach() - HiltDistance);
+}
+
+void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin)
+{
+    // Adjacent radial sphere sweeps overlap at the tip. Never sweep a teleport across the map.
+    const double Motion = FVector::Distance(StartOrigin, EndOrigin);
+    const FVector Start = Motion > GetReach() ? EndOrigin : StartOrigin;
+    const double Arc = FMath::DegreesToRadians(2.f * HalfArc * (To - From)) * GetReach();
+    const int32 Steps = FMath::Max(1, FMath::CeilToInt32((Arc + FVector::Distance(Start, EndOrigin)) / (1.5 * BladeRadius)));
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(FFSword), false, GetOwner());
+    const FCollisionObjectQueryParams Pawns(ECC_Pawn);
+    TArray<FHitResult> Hits;
+    for (int32 Index = 0; Index <= Steps; ++Index)
+    {
+        const float Alpha = static_cast<float>(Index) / Steps;
+        const FVector Origin = FMath::Lerp(Start, EndOrigin, Alpha);
+        const FVector Direction = BladeDirection(SwingForward, FMath::Lerp(From, To, Alpha));
+        GetWorld()->SweepMultiByObjectType(Hits, Origin + Direction * HiltDistance, Origin + Direction * GetReach(),
+            FQuat::Identity, Pawns, FCollisionShape::MakeSphere(BladeRadius), Query);
+        for (const FHitResult& Hit : Hits)
+        {
+            ACharacter* Target = Cast<ACharacter>(Hit.GetActor());
+            if (!IsValid(Target) || Hit.GetComponent() != Target->GetCapsuleComponent() || StruckActors.Contains(Target))
+            {
+                continue;
+            }
+            auto* Defender = Target->FindComponentByClass<UFFCombatComponent>();
+            if (!IsValid(Defender) || !Defender->IsAlive() || Defender->bEnemy == bEnemy)
+            {
+                continue;
+            }
+            FCollisionQueryParams Sight = Query;
+            Sight.AddIgnoredActor(Target);
+            const FVector Chest = Target->GetActorLocation() + ChestOffset;
+            if (GetWorld()->LineTraceTestByChannel(Origin, Chest, ECC_Visibility, Sight)
+                || GetWorld()->LineTraceTestByChannel(Origin, Chest, ECC_Pawn, Sight))
+            {
+                continue;
+            }
+            StruckActors.Add(Target);
+            const EFFCombatResult Result = Defender->ReceiveStrike(*this);
+            OnCombatResult.Broadcast(this, Defender, Result);
+            Defender->OnCombatResult.Broadcast(this, Defender, Result);
+            if (Result == EFFCombatResult::Killed)
+            {
+                Defender->OnDeath.Broadcast(this);
+            }
+            if (Phase != EFFCombatPhase::Active)
+            {
+                return; // Parry or a gameplay callback interrupted this swing.
+            }
+        }
+    }
+}
+
+EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source)
+{
+    HealthDelay = 7.f;
+    if (IsInvulnerable())
+    {
+        return EFFCombatResult::Dodged;
+    }
+    const FVector Incoming = (Source.GetOwner()->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
+    if (IsGuarding() && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
+    {
+        if (IsParrying())
+        {
+            bParryReady = false;
+            Source.Interrupt(1.10f);
+            return EFFCombatResult::Parried;
+        }
+        Spend(Source.IsHeavyAttack() ? 42.f : 22.f);
+        if (Stamina <= 0.f)
+        {
+            Interrupt(.95f);
+            return EFFCombatResult::GuardBroken;
+        }
+        return EFFCombatResult::Blocked;
+    }
+
+    const float Damage = Source.Strike(Source.IsHeavyAttack()).Damage + Source.BonusDamage;
+    Health = FMath::Max(0.f, Health - Damage);
+    if (Health <= 0.f)
+    {
+        EnterPhase(EFFCombatPhase::Dead);
+        return EFFCombatResult::Killed;
+    }
+    Interrupt(Source.IsHeavyAttack() ? .52f : .35f);
+    return EFFCombatResult::Hit;
+}
