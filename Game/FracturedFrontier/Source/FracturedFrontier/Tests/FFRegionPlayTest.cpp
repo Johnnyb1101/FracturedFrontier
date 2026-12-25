@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -28,8 +29,8 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
     struct FRun
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Valley_") + Suffix;
-        const FString RecoverySlot = TEXT("FF_Region_Valley_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Home_") + Suffix;
+        const FString RecoverySlot = TEXT("FF_Region_Home_Recovery_") + Suffix;
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FGuid PlayerId;
         FGuid WorldId;
@@ -138,12 +139,38 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
         AFFWorkshopSite* DuplicateForge[] = {Session.Forge.Get(), Session.Forge.Get()};
         AFFWorkshopSite* MissingOre[] = {Session.Forge.Get()};
         AFFWorkshopSite* MissingForge[] = {Session.Deposit.Get()};
-        TestTrue(TEXT("The authored site pair is valid"), AFFRegionSession::ValidateSites(NormalOrder));
-        TestTrue(TEXT("The authored load order can be reversed"), AFFRegionSession::ValidateSites(ReverseOrder));
-        TestFalse(TEXT("Duplicate ore IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateOre));
-        TestFalse(TEXT("Duplicate forge IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateForge));
-        TestFalse(TEXT("Missing ore is rejected"), AFFRegionSession::ValidateSites(MissingOre));
-        TestFalse(TEXT("Missing forge is rejected"), AFFRegionSession::ValidateSites(MissingForge));
+        TestTrue(TEXT("The legacy site pair is valid"), AFFRegionSession::ValidateSites(NormalOrder, true));
+        TestTrue(TEXT("The legacy load order can be reversed"), AFFRegionSession::ValidateSites(ReverseOrder, true));
+        TestFalse(TEXT("Duplicate legacy ore IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateOre, true));
+        TestFalse(TEXT("Duplicate legacy forge IDs are rejected"), AFFRegionSession::ValidateSites(DuplicateForge, true));
+        TestFalse(TEXT("Missing legacy ore is rejected"), AFFRegionSession::ValidateSites(MissingOre, true));
+        TestFalse(TEXT("Missing legacy forge is rejected"), AFFRegionSession::ValidateSites(MissingForge, true));
+        TestFalse(TEXT("The legacy pair is incomplete in the expanded layout"), AFFRegionSession::ValidateSites(NormalOrder));
+
+        TArray<AFFWorkshopSite*> Authored;
+        for (TActorIterator<AFFWorkshopSite> It(Session.GetWorld()); It; ++It)
+        {
+            Authored.Add(*It);
+        }
+        const int32 ExpectedIds[] = {0, 1, 2, 3, 7};
+        if (TestEqual(TEXT("The expanded layout has five authored sites"), Authored.Num(), static_cast<int32>(UE_ARRAY_COUNT(ExpectedIds)))
+            && TestTrue(TEXT("The expanded authored site set is valid"), AFFRegionSession::ValidateSites(Authored)))
+        {
+            Authored.Sort([](const AFFWorkshopSite& Left, const AFFWorkshopSite& Right) { return Left.SiteId < Right.SiteId; });
+            for (int32 Index = 0; Index < UE_ARRAY_COUNT(ExpectedIds); ++Index)
+            {
+                TestEqual(TEXT("Expanded layout site ID"), Authored[Index]->SiteId, ExpectedIds[Index]);
+            }
+            TestFalse(TEXT("The expanded layout is rejected by the legacy rules"), AFFRegionSession::ValidateSites(Authored, true));
+            Authored.Swap(0, 4);
+            Authored.Swap(1, 3);
+            TestTrue(TEXT("The expanded load order can be reversed"), AFFRegionSession::ValidateSites(Authored));
+            Authored.Pop();
+            TestFalse(TEXT("A missing site is rejected in the expanded layout"), AFFRegionSession::ValidateSites(Authored));
+            AFFWorkshopSite* Duplicate = Authored.Last();
+            Authored.Add(Duplicate);
+            TestFalse(TEXT("A duplicate site is rejected in the expanded layout"), AFFRegionSession::ValidateSites(Authored));
+        }
         return true;
     });
     VerifyOre(TEXT("Fresh valley"), 0, 0, 0);
@@ -235,6 +262,9 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
         Recovery.WorldId = FGuid::NewGuid();
         Recovery.PlayerId = FGuid::NewGuid();
         Recovery.Position = FVector(1000., 0., 400.);
+        Recovery.Home.Owner = Recovery.PlayerId;
+        Recovery.Home.Position = Recovery.Position;
+        Recovery.Home.bValley = true;
         Run->bFailed = !TestTrue(TEXT("An unsupported recovery position is valid in the save format"),
             FFRegionSave::Save(Run->RecoverySlot, Recovery) == FFRegionSave::EResult::Success);
         return true;
