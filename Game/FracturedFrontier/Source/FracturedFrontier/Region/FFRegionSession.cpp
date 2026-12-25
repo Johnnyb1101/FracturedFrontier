@@ -14,6 +14,7 @@
 #include "Persistence/FFRegionSave.h"
 #include "Player/FFPlayerState.h"
 #include "Region/FFRegionHUD.h"
+#include "Region/FFBossPresentation.h"
 #include "Region/FFRegionTablet.h"
 #include "Region/FFRegionCamp.h"
 #include "Region/FFMineEncounter.h"
@@ -36,6 +37,7 @@ AFFRegionSession::AFFRegionSession()
 {
     PrimaryActorTick.bCanEverTick = true;
     Mine = CreateDefaultSubobject<UFFMineEncounter>(TEXT("Mine"));
+    BossView = CreateDefaultSubobject<UFFBossPresentation>(TEXT("BellCourt"));
     Camp = CreateDefaultSubobject<UFFRegionCamp>(TEXT("Home"));
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Valley")));
     Sword = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CarriedSword"));
@@ -95,6 +97,7 @@ void AFFRegionSession::BeginPlay()
         return;
     }
     Mine->Initialize(*Player.Get(), *State.Get());
+    BossView->Initialize(*PC.Get(), *Player.Get());
     for (AFFWorkshopSite* Site : Authored)
     {
         if (Site->SiteId == IronId)
@@ -131,6 +134,7 @@ void AFFRegionSession::BeginPlay()
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
     bReady = false;
+    BossView->StopScene();
     if (Tablet.IsValid()) { Tablet->OnUse.Unbind(); }
     for (AFFWorkshopSite* Site : Sites)
     {
@@ -148,6 +152,11 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 
 void AFFRegionSession::QueueKey(FKey Key)
 {
+    if (BossScene)
+    {
+        if (Key == EKeys::Enter && (Progress.SeenScenes & BossScene)) { bSkipScene = true; }
+        return;
+    }
     if (bReady && !Mine->IsBusy() && TransitionFrame != GFrameCounter)
     {
         PendingKeys.AddUnique(Key);
@@ -159,11 +168,18 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     if (!bReady || !Player.IsValid() || !State.IsValid() || !PC.IsValid() || !IsValid(Forge) || !IsValid(Deposit))
     {
+        BossView->StopScene();
         bReady = false;
         SetActorTickEnabled(false);
         return;
     }
+    if (BossScene)
+    {
+        AdvanceScene(DeltaSeconds);
+        return;
+    }
     FeedbackTime = FMath::Max(0.f, FeedbackTime - DeltaSeconds);
+    const bool bHadVigor = VigorSeconds > 0.f;
     UpdateTime(DeltaSeconds);
     RefreshTime -= DeltaSeconds;
     // Resolve C after this input frame's movement bindings, before either combatant ticks.
@@ -180,7 +196,8 @@ void AFFRegionSession::Tick(float DeltaSeconds)
             RefreshTime = 0.f;
         }
     }
-    UpdateMine(DeltaSeconds);
+    UpdateMine(DeltaSeconds, bHadVigor);
+    if (BossScene) { return; }
     if ((OpenAnchor.IsValid() && !Camp->InReach(*OpenAnchor.Get()))
         || (bAtForge && !InReach(*Forge)) || (OpenChest.IsValid() && !Camp->InReach(*OpenChest.Get())))
     {
@@ -191,7 +208,7 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     {
         HandleKey(Key);
     }
-    if (RefreshTime <= 0.f || !PendingKeys.IsEmpty())
+    if (!BossScene && (RefreshTime <= 0.f || !PendingKeys.IsEmpty()))
     {
         Refresh();
     }
@@ -212,8 +229,14 @@ void AFFRegionSession::CloseMenu()
 
 void AFFRegionSession::HandleKey(FKey Key)
 {
-    if (!State->HasAuthority() || Mine->IsBusy() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
+    if (!State->HasAuthority() || BossScene || Mine->IsBusy() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
     {
+        return;
+    }
+    if (bBellPending)
+    {
+        if (Key == EKeys::F || Key == EKeys::J) { CommitBell(Key == EKeys::J); }
+        else if (Key == EKeys::L || Key == EKeys::O) { Load(Key == EKeys::O); }
         return;
     }
     auto& Items = State->EditInventory();
@@ -244,6 +267,10 @@ void AFFRegionSession::HandleKey(FKey Key)
     {
         Travel();
     }
+    else if (Key == EKeys::F && AtBell() && !Progress.bBellSeal)
+    {
+        ChallengeBoss();
+    }
     else if (Key == EKeys::F && CanChallenge())
     {
         CloseMenu();
@@ -259,7 +286,7 @@ void AFFRegionSession::HandleKey(FKey Key)
             Notify(TEXT("Stand on the marked ground to challenge the Warden"));
         }
     }
-    else if (Key == EKeys::H && Player->GetActorLocation().X > 3800.)
+    else if (Key == EKeys::H && (Player->GetActorLocation().X > 3800. || Player->GetActorLocation().Y > 2200.))
     {
         CloseMenu();
         Notify(TEXT("Build and craft only at the main base"));
@@ -402,7 +429,7 @@ bool AFFRegionSession::InReach(const AActor& Site) const
 
 EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshopSite& Site)
 {
-    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || BossScene || bBellPending || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !Player.IsValid() || !User.HasAuthority()
         || !Sites.Contains(&Site))
     {
@@ -446,7 +473,7 @@ EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshop
 
 EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPiece& Piece)
 {
-    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || BossScene || bBellPending || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !User.HasAuthority() || !Camp->InReach(Piece))
     {
         return EFFInteractionResult::InvalidState;
@@ -581,9 +608,25 @@ void AFFRegionSession::DescribeRoute(FFFRegionView& View) const
     if (!Home.Caches.IsEmpty())
     {
         const auto& Cache = Home.Caches.Last();
-        const bool bRoute = P.X < 1600. && Home.Has(EFFPiece::Anchor) && Cache.bHadFieldAnchor;
+        const bool bCourt = Cache.Location.Y > 2200.;
+        const bool bRoute = !bCourt && P.X < 1600. && Home.Has(EFFPiece::Anchor) && Cache.bHadFieldAnchor;
         Destination = bRoute ? Home.GetLocation(EFFPiece::Anchor) : Cache.Location;
-        View.Goal = bRoute ? TEXT("Use home anchor for recovery") : TEXT("Recover your supplies");
+        View.Goal = bCourt ? TEXT("Recover supplies at Bell Court")
+            : bRoute ? TEXT("Use home anchor for recovery") : TEXT("Recover your supplies");
+        if (bCourt && P.Y < 2100.)
+        {
+            Destination = P.X < 3000. ? FVector(3250, 0, 0) : FVector(3200, 1470, 0);
+        }
+    }
+    else if (P.Y > 1100. && P.X > 1850.)
+    {
+        View.Goal = Progress.bBellSeal ? TEXT("Bell Court   /   Cleared") : TEXT("Challenge the Bellbreaker");
+        Destination = Progress.bBellSeal ? FVector(3200, 1450, 0) : FVector(3200, 3000, 0);
+    }
+    else if (!Progress.bBellSeal && P.X > 2950. && P.X < 3750. && P.Y > -300.)
+    {
+        Destination = FVector(3200, 1420, 0);
+        View.Goal = TEXT("Follow the bells to the court");
     }
     else if (P.X > 3750. || (Home.Has(EFFPiece::Anchor) && Items.IsEquipped() && !Home.bFieldActive))
     {
@@ -708,6 +751,7 @@ void AFFRegionSession::Refresh()
     DescribeProgress(View);
     DescribeMenu(View);
     DescribeMine(View);
+    DescribeBoss(View);
     if (View.Title.IsEmpty() && !Mine->IsFighting())
     {
         View.Bearing += FString::Printf(TEXT("     /     [ C ]  Roll     Stamina  %d"), FMath::FloorToInt(Mine->Stamina()));
@@ -742,7 +786,7 @@ FString AFFRegionSession::GetSlot(bool bRecovery) const
     {
         return Slot;
     }
-    return Slot.Replace(TEXT("FF_Region_Night"), TEXT("FF_Region_Night_Recovery"));
+    return Slot.Replace(TEXT("FF_Region_Boss"), TEXT("FF_Region_Boss_Recovery"));
 }
 
 namespace
@@ -753,10 +797,10 @@ namespace
         EResult Result = FFRegionSave::Load(SlotName, Record);
         bImport = Result == EResult::Missing;
         // Do not fall through a damaged, protected or unknown format to a much older journey.
-        for (const TCHAR* Earlier : {TEXT("FF_Region_Mine"), TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")})
+        for (const TCHAR* Earlier : {TEXT("FF_Region_Night"), TEXT("FF_Region_Mine"), TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")})
         {
             if (Result != EResult::Missing) { break; }
-            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Night"), Earlier), Record);
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Boss"), Earlier), Record);
         }
         return Result;
     }
@@ -764,7 +808,7 @@ namespace
 
 bool AFFRegionSession::Save(bool bRecovery)
 {
-    if (!State->HasAuthority() || Mine->IsBusy() || RockfallTime > 0.f
+    if (!State->HasAuthority() || Mine->IsBusy() || RockfallTime > 0.f || Player->GetActorLocation().X > 7040.
         || !Player->GetCharacterMovement()->IsMovingOnGround()
         || !IsSafePosition(Player->GetActorLocation()))
     {
@@ -853,8 +897,10 @@ void AFFRegionSession::Load(bool bRecovery)
         Notify(TEXT("Could not restore this journey"));
         return;
     }
+    bBellPending = bWaitingToLand = false;
     bCheckpointRecovery = bRecovery;
     Progress = Record.Progress;
+    BossView->ShowFracture(Progress.bBellSeal);
     VigorSeconds = Record.VigorSeconds;
     TonicSeconds = Record.TonicSeconds;
     UpdatePreparation();
@@ -890,7 +936,7 @@ void AFFRegionSession::Load(bool bRecovery)
 void AFFRegionSession::LogState(const TCHAR* Event) const
 {
     const auto& Items = State->GetInventory();
-    UE_LOG(LogFFRegion, Display, TEXT("%s | world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d"),
+    UE_LOG(LogFFRegion, Display, TEXT("%s | world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d"),
         Event, *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
         Items.GetCount(EFFItem::Ore), Items.GetCount(EFFItem::Ore, true), Items.IsClaimed(IronId),
         Items.GetCount(EFFItem::Timber), Camp->Home.GetStored(EFFItem::Ore),
@@ -900,5 +946,5 @@ void AFFRegionSession::LogState(const TCHAR* Event) const
         Camp->Home.Life, Camp->Home.Caches.Num(), Items.GetDurability(), Mine->Health(),
         Camp->Home.ClockSeconds, IsNight(), Items.GetCount(EFFItem::Herb), Items.GetCount(EFFItem::Tonic),
         TonicSeconds, Progress.bReadText, Progress.Choices,
-        Progress.XPTenths(FFFRegionProgress::Milestones(Items, Camp->Home)) / 10., Items.GetQuality());
+        Progress.XPTenths(Progress.Awards(Items, Camp->Home)) / 10., Items.GetQuality(), Progress.bBellSeal, Progress.SeenScenes);
 }

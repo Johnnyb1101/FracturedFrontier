@@ -7,6 +7,7 @@
 #include "Homestead/FFCampPiece.h"
 #include "Player/FFPlayerState.h"
 #include "Region/FFMineEncounter.h"
+#include "Region/FFBossPresentation.h"
 #include "Region/FFRegionCamp.h"
 #include "Region/FFRegionHUD.h"
 
@@ -18,7 +19,7 @@ bool AFFRegionSession::CanChallenge() const
 
 void AFFRegionSession::CombatKey(FKey Key)
 {
-    if (!bReady) { return; }
+    if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()) { return; }
     if (Key == EKeys::C)
     {
         bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
@@ -61,9 +62,45 @@ void AFFRegionSession::Checkpoint(const FString& Message)
     }
 }
 
-void AFFRegionSession::UpdateMine(float DeltaSeconds)
+void AFFRegionSession::UpdateMine(float DeltaSeconds, bool bHadVigor)
 {
+    if (bBellPending)
+    {
+        // Hold the defeated actor for its shot even if the write needs a retry.
+        if (Player->GetCharacterMovement()->IsMovingOnGround())
+        {
+            if (bWaitingToLand) { CommitBell(); }
+            if (IsSafePosition(Player->GetActorLocation()))
+            {
+                Player->StopJumping();
+                Player->ConsumeMovementInputVector();
+                Player->GetCharacterMovement()->StopMovementImmediately();
+            }
+        }
+        return;
+    }
+    const bool bBoss = Mine->IsBoss();
     const EFFMineOutcome Outcome = Mine->Update(DeltaSeconds);
+    if (bBoss)
+    {
+        BossView->UpdateFloor(*Mine);
+        if (Mine->AwaitingTransition())
+        {
+            BeginScene(FFFRegionProgress::SeenTransition);
+            return;
+        }
+        if (Outcome != EFFMineOutcome::None)
+        {
+            BossView->ShowFracture(Outcome == EFFMineOutcome::Victory);
+            if (Outcome == EFFMineOutcome::Victory)
+            {
+                bBellPending = true;
+                bRestedBell = bHadVigor;
+                CommitBell();
+                return;
+            }
+        }
+    }
     if (Outcome != EFFMineOutcome::None)
     {
         Camp->SetCacheInteraction(true);
@@ -80,7 +117,8 @@ void AFFRegionSession::UpdateMine(float DeltaSeconds)
         return;
     case EFFMineOutcome::Retreat:
         TransitionFrame = GFrameCounter;
-        Notify(TEXT("Retreated   /   Return to the gold circle to retry"));
+        Notify(bBoss ? TEXT("Retreated   /   Return to the bell circle to retry")
+            : TEXT("Retreated   /   Return to the gold circle to retry"));
         LogState(TEXT("Retreated"));
         break;
     default:
@@ -198,6 +236,7 @@ void AFFRegionSession::Respawn(int32 Life)
     StopAtLanding();
     LogState(TEXT("Respawned"));
     Checkpoint(Home.Caches.IsEmpty() ? TEXT("Respawned   /   No supplies dropped")
+        : Home.Caches.Last().Location.Y > 2200. ? TEXT("Respawned   /   Recover supplies at Bell Court")
         : TEXT("Respawned   /   Recover supplies in the mine"));
 }
 
@@ -240,6 +279,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
 {
     const auto& Home = Camp->Home;
     const FVector P = Player->GetActorLocation();
+    if (Mine->IsBoss() || P.Y > 2200.) { return; }
     if (Mine->IsFighting())
     {
         View.Goal = FString::Printf(TEXT("Mine Warden    /    %d HP"), FMath::CeilToInt(Mine->EnemyHealth()));
@@ -277,7 +317,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
         View.Title = TEXT("MAIN BASE   /   Anchor");
         View.Actions = Home.bFieldActive ? TEXT("Mine outpost   /   Active") : TEXT("Mine outpost   /   Unclaimed");
         View.Detail = !Home.bFieldActive ? TEXT("Defeat the Warden and claim the mine to unlock its anchor.")
-            : !Home.Caches.IsEmpty() && Home.Caches.Last().bHadFieldAnchor ? TEXT("Travel to the mine, then walk to your supplies.")
+            : !Home.Caches.IsEmpty() && Home.Caches.Last().Location.Y < 2200. && Home.Caches.Last().bHadFieldAnchor ? TEXT("Travel to the mine, then walk to your supplies.")
             : TEXT("Your respawn point stays at the main base.");
         View.Footer = Home.bFieldActive ? TEXT("[ Enter ]   Travel to mine      [ I ]   Close") : TEXT("[ I ]   Close");
     }

@@ -13,8 +13,8 @@ namespace FFRegionSave
     namespace
     {
         constexpr uint32 RegionMagic = 0x47524646; // FFRG
-        constexpr uint32 SchemaVersion = 4;
-        constexpr uint32 NightNodes = 0x3454474E; // NGT4, mine nodes plus herb 5
+        constexpr uint32 SchemaVersion = 5;
+        constexpr uint32 NightNodes = 0x3454474E; // NGT4, unchanged by the Boss layout
         constexpr uint32 MineNodes = 0x334E494D; // MIN3, home nodes plus Warden reward 6
         constexpr uint32 ValleyIronId = 0x314E5249; // IRN1, mapped to inventory node 0 in layout 1
         constexpr uint32 HomeNodes = 0x324D4954; // TIM2, ore 0/1 and timber 2/3 in layout 2
@@ -27,7 +27,9 @@ namespace FFRegionSave
         constexpr int32 MineBytes = HomeBytes + 8 + 2 + 16 + 12 + 1 + FFFHomestead::MaxCaches * (40 + 16 + 1);
         static_assert(MineBytes == 1129);
         // Clock, herb ledgers, packed tonic and effect, rested awards, choices and text.
-        constexpr int32 SnapshotBytes = MineBytes + 8 + 16 + 4 + 4 + 2 + 1 + 1;
+        constexpr int32 NightBytes = MineBytes + 8 + 16 + 4 + 4 + 2 + 1 + 1;
+        static_assert(NightBytes == 1165);
+        constexpr int32 SnapshotBytes = NightBytes + 2; // Bell Seal and completed scenes.
         static_assert(FFFHomestead::PieceCount == 5);
 
         uint32 SlotVersion(const FString& Slot)
@@ -35,12 +37,14 @@ namespace FFRegionSave
             if (Slot.StartsWith(TEXT("FF_Region_Valley"), ESearchCase::CaseSensitive)) { return 1; }
             if (Slot.StartsWith(TEXT("FF_Region_Home"), ESearchCase::CaseSensitive)) { return 2; }
             if (Slot.StartsWith(TEXT("FF_Region_Mine"), ESearchCase::CaseSensitive)) { return 3; }
+            if (Slot.StartsWith(TEXT("FF_Region_Night"), ESearchCase::CaseSensitive)) { return 4; }
             return SchemaVersion;
         }
 
         int32 FormatBytes(uint32 Version)
         {
-            return Version == 1 ? LegacyBytes : Version == 2 ? HomeBytes : Version == 3 ? MineBytes : SnapshotBytes;
+            return Version == 1 ? LegacyBytes : Version == 2 ? HomeBytes : Version == 3 ? MineBytes
+                : Version == 4 ? NightBytes : SnapshotBytes;
         }
 
         bool IsRegionSlot(const FString& Slot, bool bTemporaryOnly = false)
@@ -48,7 +52,8 @@ namespace FFRegionSave
             for (const FString& Root : { FString(TEXT("FF_Region_Valley")), FString(TEXT("FF_Region_Valley_Recovery")),
                 FString(TEXT("FF_Region_Home")), FString(TEXT("FF_Region_Home_Recovery")),
                 FString(TEXT("FF_Region_Mine")), FString(TEXT("FF_Region_Mine_Recovery")),
-                FString(TEXT("FF_Region_Night")), FString(TEXT("FF_Region_Night_Recovery")) })
+                FString(TEXT("FF_Region_Night")), FString(TEXT("FF_Region_Night_Recovery")),
+                FString(TEXT("FF_Region_Boss")), FString(TEXT("FF_Region_Boss_Recovery")) })
             {
                 if (!bTemporaryOnly && Slot.Equals(Root, ESearchCase::CaseSensitive))
                 {
@@ -113,9 +118,15 @@ struct FFFRegionSnapshot
         const FFFInventory& Items = Value.Inventory;
         const FFFHomestead& Home = Value.Home;
         const bool bMine = Version >= 3;
-        const bool bNight = Version == FFRegionSave::SchemaVersion;
+        const bool bNight = Version >= 4;
         if (!Home.IsValid(Items) || (!bMine && (Home.Life != 1 || Home.bFieldActive || Home.bMineCleared
             || !Home.Caches.IsEmpty() || Items.Durability != Items.GetMaxDurability())))
+        {
+            return false;
+        }
+        // Home validates the current valley and court. Older layouts end at the valley wall.
+        if (Version < 5 && (Value.Position.Y > 2200. || (!bMine && Value.Position.X > 5100.)
+            || Home.Caches.ContainsByPredicate([](const FFFCache& Cache) { return Cache.Location.Y > 2200.; })))
         {
             return false;
         }
@@ -142,9 +153,6 @@ struct FFFRegionSnapshot
         for (const FGuid& Piece : Home.PieceIds) { MinimumRevision += Piece.IsValid(); }
         for (int32 Amount : Home.Stored) { MinimumRevision += Amount; }
         return Value.WorldId.IsValid() && Value.PlayerId.IsValid() && FMath::IsFinite(Value.Yaw)
-            && FMath::IsWithinInclusive(Value.Position.X, -1300.0, bMine ? 7750.0 : 5100.0)
-            && FMath::IsWithinInclusive(Value.Position.Y, -2200.0, 2200.0)
-            && FMath::IsWithinInclusive(Value.Position.Z, 0.0, 500.0)
             && FMath::IsFinite(Value.VigorSeconds) && FMath::IsWithinInclusive(Value.VigorSeconds, 0.f, bNight ? 600.f : 90.f)
             && Home.bValley && Home.Owner == Value.PlayerId && Home.Position == Value.Position
             && FMath::IsFinite(Value.Health) && Value.Health > 0.f && Value.Health <= (bNight ? Value.Progress.MaxHealth() : 100.f)
@@ -237,6 +245,15 @@ struct FFFRegionSnapshot
         return true;
     }
 
+    bool TransferBoss(FArchive& Ar)
+    {
+        uint8 Seal = Record.Progress.bBellSeal;
+        Ar << Seal << Record.Progress.SeenScenes;
+        if (Ar.IsError() || Seal > 1) { return false; }
+        Record.Progress.bBellSeal = Seal != 0;
+        return true;
+    }
+
     bool Transfer(FArchive& Ar, uint32 ExpectedVersion)
     {
         using namespace FFRegionSave;
@@ -289,7 +306,7 @@ struct FFFRegionSnapshot
             }
         }
         else if (!TransferHome(Ar) || (Version >= 3 && !TransferMine(Ar))
-            || (Version == SchemaVersion && !TransferNight(Ar)))
+            || (Version >= 4 && !TransferNight(Ar)) || (Version >= 5 && !TransferBoss(Ar)))
         {
             return false;
         }

@@ -110,7 +110,7 @@ void AFFRegionSession::WaitAtFire()
 
 EFFInteractionResult AFFRegionSession::UseTablet(AFFPlayerState& User, AFFRegionTablet& Stone)
 {
-    if (!bReady || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || BossScene || bBellPending || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !User.HasAuthority() || !Player.IsValid() || Tablet.Get() != &Stone)
     {
         return EFFInteractionResult::InvalidState;
@@ -168,7 +168,7 @@ void AFFRegionSession::LearnSpecialty(FKey Key)
     }
     const auto Choice = Key == EKeys::One ? FFFRegionProgress::Reserve
         : Key == EKeys::Two ? FFFRegionProgress::Resolve : FFFRegionProgress::Smithing;
-    const uint16 Awards = FFFRegionProgress::Milestones(State->GetInventory(), Camp->Home);
+    const uint16 Awards = Progress.Awards(State->GetInventory(), Camp->Home);
     const FString Error = Progress.Unlock(Choice, Awards);
     if (!Error.IsEmpty())
     {
@@ -186,7 +186,7 @@ void AFFRegionSession::LearnSpecialty(FKey Key)
 void AFFRegionSession::DescribeProgress(FFFRegionView& View) const
 {
     const auto& Items = State->GetInventory();
-    const uint16 Awards = FFFRegionProgress::Milestones(Items, Camp->Home);
+    const uint16 Awards = Progress.Awards(Items, Camp->Home);
     const int32 Points = Progress.AvailablePoints(Awards);
     View.Experience = FString::Printf(TEXT("%.1f XP   (%.1f rested)     [ P ]   Specialties   %d"),
         Progress.XPTenths(Awards) / 10., FFFRegionProgress::BaseXP(Progress.RestedAwards) / 10., Points);
@@ -203,5 +203,5 @@ void AFFRegionSession::DescribeProgress(FFFRegionView& View) const
         (Progress.Choices & FFFRegionProgress::Resolve) ? TEXT("Known") : TEXT("[  2  ]"),
         Progress.HasSmithing() ? TEXT("Known") : TEXT("[  3  ]"));
     View.Detail = TEXT("Earn a point at 50 and 100 XP. Resolve requires Reserve. Choices are permanent.");
-    View.Footer = TEXT("[ P ]   Close");
+    View.Footer = Progress.bBellSeal ? TEXT("Bell Seal   /   Regional artifact         [ P ]   Close") : TEXT("[ P ]   Close");
 }

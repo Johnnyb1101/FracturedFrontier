@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
+#include "Region/FFBellCourt.h"
 #include "FFMineEncounter.generated.h"
 
 class ACharacter;
@@ -15,7 +16,7 @@ enum class EFFCombatResult : uint8;
 
 enum class EFFMineOutcome : uint8 { None, Victory, Death, Retreat };
 
-/** Controls the optional gallery fight. The region session applies its outcome. */
+/** Controls the gallery and bell court duels. The region session applies their outcomes. */
 UCLASS()
 class UFFMineEncounter : public UActorComponent
 {
@@ -26,6 +27,15 @@ public:
     void Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState);
     void SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor);
     bool Start(bool bNight = false);
+    bool StartBoss();
+    bool IsBoss() const { return bFighting && bBossFight; }
+    bool IsSecondPhase() const;
+    bool AwaitingTransition() const;
+    void ResumeBoss();
+    ACharacter* BossActor() const;
+    FVector EnemyLocation() const;
+    int32 HazardParity() const { return IsSecondPhase() ? Shock.Parity() : INDEX_NONE; }
+    float HazardProgress() const { return IsSecondPhase() ? Shock.Progress() : 0.f; }
     void Strike(bool bHeavy);
     void Guard(bool bHeld);
     bool Dodge();
@@ -44,6 +54,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    bool StartFight(bool bNight, bool bBoss);
     bool CanControlFight() const;
     void UpdateOpponent(float DeltaSeconds);
     void FaceOpponent();
@@ -74,6 +85,8 @@ private:
     ECollisionResponse SavedCameraResponse = ECR_Ignore;
     bool bFighting = false;
     bool bNightFight = false;
+    bool bBossFight = false;
+    FFBellCourt::FShock Shock;
     bool bPlayerMovementDisabled = false;
     bool bOrientPlayerToMovement = true;
     float NextAttack = 0.f;

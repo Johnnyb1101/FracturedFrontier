@@ -44,6 +44,17 @@ namespace
     {
         return Position.X < WestExitX || Position.X > EastExitX || FMath::Abs(Position.Y) > GalleryHalfWidth;
     }
+
+    FVector PursuitTarget(const FVector& Target, double FloorZ, bool bBoss)
+    {
+        if (bBoss)
+        {
+            using namespace FFBellCourt;
+            return FVector(FMath::Clamp(Target.X, CenterX - 950., CenterX + 950.),
+                FMath::Clamp(Target.Y, CenterY - 950., CenterY + 950.), FloorZ);
+        }
+        return FVector(FMath::Clamp(Target.X, 4720., 6660.), FMath::Clamp(Target.Y, -920., 920.), FloorZ);
+    }
 }
 
 UFFMineEncounter::UFFMineEncounter()
@@ -90,9 +101,20 @@ void UFFMineEncounter::SetPreparation(float ExtraStamina, float ExtraHealth, boo
 
 bool UFFMineEncounter::Start(bool bNight)
 {
+    return StartFight(bNight, false);
+}
+
+bool UFFMineEncounter::StartBoss()
+{
+    return StartFight(false, true);
+}
+
+bool UFFMineEncounter::StartFight(bool bNight, bool bBoss)
+{
     if (IsBusy() || PendingOutcome != EFFMineOutcome::None || !Player.IsValid() || !State.IsValid()
         || !State->HasAuthority() || !IsValid(PlayerCombat) || !PlayerCombat->IsAlive() || !OpponentClass
-        || !Player->GetCharacterMovement()->IsMovingOnGround())
+        || !Player->GetCharacterMovement()->IsMovingOnGround()
+        || (bBoss && FFBellCourt::Outside(Player->GetActorLocation())))
     {
         return false;
     }
@@ -100,7 +122,8 @@ bool UFFMineEncounter::Start(bool bNight)
     ClearEnemy();
     FHitResult Floor;
     const FCollisionQueryParams Query(SCENE_QUERY_STAT(FFMineEnemyFloor), false, Player.Get());
-    if (!GetWorld()->LineTraceSingleByChannel(Floor, FVector(EnemyStartX, 0., 240.), FVector(EnemyStartX, 0., -40.),
+    const FVector Anchor = bBoss ? FVector(FFBellCourt::CenterX, FFBellCourt::BossY, 0.) : FVector(EnemyStartX, 0., 0.);
+    if (!GetWorld()->LineTraceSingleByChannel(Floor, Anchor + FVector(0., 0., 240.), Anchor - FVector(0., 0., 40.),
             ECC_Pawn, Query) || Floor.ImpactNormal.Z < .9)
     {
         return false;
@@ -124,6 +147,7 @@ bool UFFMineEncounter::Start(bool bNight)
     EnemyMovement->bOrientRotationToMovement = false;
     EnemyMovement->AddTickPrerequisiteActor(GetOwner());
     EnemyCombat = EquipCombat(*Enemy.Get(), true);
+    if (bBoss) { EnemyCombat->ConfigureBellbreaker(); }
     EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
     ShowCombat(*Enemy.Get(), EnemyCombat, true);
 
@@ -140,9 +164,40 @@ bool UFFMineEncounter::Start(bool bNight)
     AttackCount = 0;
     NextAttack = AttackPause;
     bNightFight = bNight;
+    bBossFight = bBoss;
     bFighting = true;
     FaceOpponent();
     return true;
+}
+
+ACharacter* UFFMineEncounter::BossActor() const
+{
+    return bBossFight ? Enemy.Get() : nullptr;
+}
+
+FVector UFFMineEncounter::EnemyLocation() const
+{
+    return Enemy.IsValid() ? Enemy->GetActorLocation() : FVector::ZeroVector;
+}
+
+bool UFFMineEncounter::AwaitingTransition() const
+{
+    return IsBoss() && IsValid(EnemyCombat) && EnemyCombat->GetPhase() == EFFCombatPhase::Paused;
+}
+
+bool UFFMineEncounter::IsSecondPhase() const
+{
+    return IsBoss() && IsValid(EnemyCombat) && EnemyCombat->IsSecondPhase();
+}
+
+void UFFMineEncounter::ResumeBoss()
+{
+    if (!AwaitingTransition() || !CanControlFight()) { return; }
+    EnemyCombat->ResumeAfterFracture();
+    PlayerCombat->ResumeAfterFracture();
+    Shock = FFBellCourt::FShock();
+    AttackCount = 0;
+    NextAttack = AttackPause;
 }
 
 void UFFMineEncounter::FaceOpponent()
@@ -213,8 +268,7 @@ void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
     auto* Movement = Enemy->GetCharacterMovement();
     if (ToPlayer.Size2D() > EnemyCombat->GetReach() - 12.f)
     {
-        // Stay on the gallery floor even when the player is near an exit.
-        const FVector Inside(FMath::Clamp(Target.X, 4720., 6660.), FMath::Clamp(Target.Y, -920., 920.), Position.Z);
+        const FVector Inside = PursuitTarget(Target, Position.Z, bBossFight);
         const FVector Direction = Inside - Position;
         if (Direction.SizeSquared2D() > FMath::Square(18.))
         {
@@ -230,7 +284,7 @@ void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
         Movement->StopMovementImmediately();
         // The night Warden opens and closes each sequence with a heavy windup.
         const bool bMiddleStrike = AttackCount % 3 == 1;
-        const bool bHeavy = bNightFight ? !bMiddleStrike : bMiddleStrike;
+        const bool bHeavy = bBossFight ? AttackCount % 2 == 1 : (bNightFight ? !bMiddleStrike : bMiddleStrike);
         if (NextAttack <= 0.f && EnemyCombat->TryAttack(bHeavy))
         {
             ++AttackCount;
@@ -251,6 +305,11 @@ void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatCom
         auto& Inventory = State->EditInventory();
         Inventory.WearSword();
         PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
+        if (AwaitingTransition() && Enemy.IsValid())
+        {
+            Enemy->ConsumeMovementInputVector();
+            Enemy->GetCharacterMovement()->StopMovementImmediately();
+        }
         if (Result == EFFCombatResult::Killed)
         {
             PendingOutcome = EFFMineOutcome::Victory;
@@ -286,12 +345,28 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
         }
         return EFFMineOutcome::None;
     }
-    if (!CanControlFight() || !State.IsValid() || IsOutsideGallery(Player->GetActorLocation()))
+    if (!CanControlFight() || !State.IsValid()
+        || (bBossFight ? FFBellCourt::Outside(Player->GetActorLocation()) : IsOutsideGallery(Player->GetActorLocation())))
     {
         Finish(EFFMineOutcome::Retreat);
         return EFFMineOutcome::Retreat;
     }
 
+    if (AwaitingTransition()) { return EFFMineOutcome::None; }
+    if (IsSecondPhase())
+    {
+        const float Contact = Shock.Advance(DeltaSeconds, Player->GetActorLocation());
+        if (Contact >= 0.f)
+        {
+            EnemyCombat->ShockFloor(*PlayerCombat, Contact);
+            if (PendingOutcome == EFFMineOutcome::Death)
+            {
+                PendingOutcome = EFFMineOutcome::None;
+                Finish(EFFMineOutcome::Death);
+                return EFFMineOutcome::Death;
+            }
+        }
+    }
     UpdateOpponent(DeltaSeconds);
     if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
     {
@@ -346,6 +421,7 @@ void UFFMineEncounter::ClearEnemy()
         if (IsValid(Controller)) { Controller->Destroy(); }
     }
     Enemy.Reset();
+    bBossFight = false;
     EnemyCombat = nullptr;
     CorpseTime = 0.f;
 }
@@ -405,10 +481,11 @@ FString UFFMineEncounter::Cue() const
     switch (EnemyCombat->GetPhase())
     {
     case EFFCombatPhase::Windup:
+        if (bBossFight) { return EnemyCombat->IsHeavyAttack() ? TEXT("Overhead   /   Step aside") : TEXT("Sweep coming"); }
         return EnemyCombat->IsHeavyAttack() ? TEXT("Heavy swing coming") : TEXT("Swing coming");
     case EFFCombatPhase::Recovery:
     case EFFCombatPhase::Stagger:
-        return TEXT("Defender open");
+        return bBossFight ? TEXT("Opening   /   Strike now") : TEXT("Defender open");
     default:
         return FString();
     }
