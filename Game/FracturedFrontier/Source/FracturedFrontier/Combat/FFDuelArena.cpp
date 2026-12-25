@@ -1,0 +1,453 @@
+#include "Combat/FFDuelArena.h"
+
+#include "Combat/FFCombatComponent.h"
+#include "Combat/FFDuelHUD.h"
+#include "Combat/FFDuelPresentation.h"
+#include "Components/CapsuleComponent.h"
+#include "EnhancedInputComponent.h"
+#include "Engine/World.h"
+#include "FracturedFrontier.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputAction.h"
+#include "Kismet/GameplayStatics.h"
+#include "Persistence/FFCombatSaveGame.h"
+#include "Player/FFPlayerState.h"
+
+namespace
+{
+    const FKey SpecialtyKeys[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four};
+
+    UFFCombatComponent* Equip(ACharacter& Fighter, bool bOpponent)
+    {
+        auto* Combat = NewObject<UFFCombatComponent>(&Fighter);
+        if (bOpponent)
+        {
+            Combat->ConfigureEnemy();
+        }
+        Combat->RegisterComponent();
+
+        auto* Appearance = NewObject<UFFDuelPresentation>(&Fighter);
+        Appearance->RegisterComponent();
+        Appearance->Initialize(Combat, bOpponent);
+        return Combat;
+    }
+
+    void ReturnToStart(ACharacter& Fighter, const FTransform& Start)
+    {
+        auto* Movement = Fighter.GetCharacterMovement();
+        Movement->StopMovementImmediately();
+        Fighter.StopJumping();
+        Fighter.ConsumeMovementInputVector();
+        Fighter.SetActorLocationAndRotation(Start.GetLocation(), Start.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+        Fighter.GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+        Movement->SetMovementMode(MOVE_Walking);
+    }
+}
+
+AFFDuelArena::AFFDuelArena()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("OpponentStart")));
+}
+
+void AFFDuelArena::BeginPlay()
+{
+    Super::BeginPlay();
+    PC = GetWorld()->GetFirstPlayerController();
+    Player = PC.IsValid() ? PC->GetCharacter() : nullptr;
+    State = PC.IsValid() ? PC->GetPlayerState<AFFPlayerState>() : nullptr;
+    if (!ensure(Player.IsValid() && State.IsValid() && OpponentClass && HUDClass
+        && ChallengeAction && LightStrikeAction && HeavyStrikeAction && GuardAction && DodgeAction))
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
+
+    Home = Player->GetActorTransform();
+    Enemy = GetWorld()->SpawnActor<ACharacter>(OpponentClass, GetActorTransform());
+    if (!ensure(Enemy.IsValid()))
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
+
+    Enemy->SpawnDefaultController();
+    auto* Movement = Enemy->GetCharacterMovement();
+    Movement->MaxWalkSpeed = PursuitSpeed;
+    Movement->bOrientRotationToMovement = false;
+    // Resolve movement requests before the character consumes them.
+    Movement->AddTickPrerequisiteActor(this);
+    Player->GetCharacterMovement()->AddTickPrerequisiteActor(this);
+    PlayerCombat = Equip(*Player.Get(), false);
+    EnemyCombat = Equip(*Enemy.Get(), true);
+    BaseHealth = PlayerCombat->GetMaxHealth();
+    PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnResult);
+
+    EnableInput(PC.Get());
+    auto* Input = CastChecked<UEnhancedInputComponent>(InputComponent);
+    Input->BindAction(ChallengeAction, ETriggerEvent::Started, this, &ThisClass::Challenge);
+    Input->BindAction(LightStrikeAction, ETriggerEvent::Started, this, &ThisClass::Strike, false);
+    Input->BindAction(HeavyStrikeAction, ETriggerEvent::Started, this, &ThisClass::Strike, true);
+    Input->BindAction(GuardAction, ETriggerEvent::Started, this, &ThisClass::Guard);
+    Input->BindAction(GuardAction, ETriggerEvent::Completed, this, &ThisClass::ReleaseGuard);
+    Input->BindAction(GuardAction, ETriggerEvent::Canceled, this, &ThisClass::ReleaseGuard);
+    Input->BindAction(DodgeAction, ETriggerEvent::Started, this, &ThisClass::Dodge);
+
+    for (const FKey& Key : {EKeys::P, EKeys::K, EKeys::L})
+    {
+        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueMenuKey);
+    }
+    for (const FKey& Key : SpecialtyKeys)
+    {
+        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueMenuKey);
+    }
+    HUD = CreateWidget<UFFDuelHUD>(PC.Get(), HUDClass);
+    if (ensure(HUD))
+    {
+        HUD->AddToViewport();
+    }
+    ResetArena();
+    if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
+    {
+        Notify(TEXT("Press L before dueling to continue your saved progress."));
+        FeedbackTime = 30.f;
+    }
+}
+
+void AFFDuelArena::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (PlayerCombat)
+    {
+        PlayerCombat->OnCombatResult.RemoveAll(this);
+    }
+    if (PC.IsValid())
+    {
+        DisableInput(PC.Get());
+    }
+    if (HUD)
+    {
+        HUD->RemoveFromParent();
+    }
+    Super::EndPlay(Reason);
+}
+
+void AFFDuelArena::ResetArena(float Health)
+{
+    Round = EFFDuelState::Ready;
+    bShowSkills = false;
+    AttackNumber = 0;
+    NextAttack = .4f;
+    RefreshBonuses();
+    PlayerCombat->ResetCombat(Health);
+    EnemyCombat->ResetCombat();
+    ReturnToStart(*Player.Get(), Home);
+    ReturnToStart(*Enemy.Get(), GetActorTransform());
+    PC->SetControlRotation(FRotator(-12.f, Home.Rotator().Yaw, 0.f));
+    HUDDelay = 0.f;
+}
+
+void AFFDuelArena::Challenge()
+{
+    if (Round == EFFDuelState::Fighting || !Player.IsValid() || !Enemy.IsValid() || !State.IsValid() || !PC.IsValid())
+    {
+        return;
+    }
+    if (Round == EFFDuelState::Lost)
+    {
+        ResetArena();
+        Notify(TEXT("Back at the gate. Your progress is safe."));
+        return;
+    }
+
+    // Rematches replenish both fighters. A restored challenge keeps the saved health.
+    ResetArena(Round == EFFDuelState::Ready ? PlayerCombat->GetHealth() : -1.f);
+    Round = EFFDuelState::Fighting;
+    Notify(TEXT("Watch the windup. Guard just before impact to parry."));
+}
+
+bool AFFDuelArena::CanFight() const
+{
+    return Round == EFFDuelState::Fighting && Player.IsValid() && Enemy.IsValid()
+        && PlayerCombat->IsAlive() && EnemyCombat->IsAlive();
+}
+
+void AFFDuelArena::FaceOpponent()
+{
+    const FVector ToEnemy = Enemy->GetActorLocation() - Player->GetActorLocation();
+    Player->SetActorRotation(FRotator(0, ToEnemy.Rotation().Yaw, 0));
+}
+
+void AFFDuelArena::Strike(bool bHeavy)
+{
+    if (!CanFight())
+    {
+        return;
+    }
+    if (PlayerCombat->IsIdle())
+    {
+        FaceOpponent();
+    }
+    if (!PlayerCombat->TryAttack(bHeavy))
+    {
+        Notify(PlayerCombat->GetStamina() < PlayerCombat->GetAttackCost(bHeavy)
+            ? TEXT("Not enough stamina") : TEXT("Recover before striking"));
+    }
+}
+
+void AFFDuelArena::Guard()
+{
+    if (!CanFight())
+    {
+        return;
+    }
+    if (PlayerCombat->StartGuard())
+    {
+        FaceOpponent();
+    }
+    else
+    {
+        Notify(TEXT("Recover before guarding."));
+    }
+}
+
+void AFFDuelArena::ReleaseGuard()
+{
+    if (IsValid(PlayerCombat))
+    {
+        PlayerCombat->StopGuard();
+    }
+}
+
+void AFFDuelArena::Dodge()
+{
+    if (!CanFight())
+    {
+        return;
+    }
+    FVector Direction = Player->GetPendingMovementInputVector();
+    if (Direction.IsNearlyZero())
+    {
+        Direction = Player->GetLastMovementInputVector();
+    }
+    if (!PlayerCombat->TryDodge(Direction))
+    {
+        Notify(TEXT("Dodge unavailable. Release guard or recover."));
+    }
+}
+
+void AFFDuelArena::UpdateOpponent(float DeltaSeconds)
+{
+    // This opponent has a clear arena floor. A committed attack cannot track a sidestep.
+    if (!EnemyCombat->IsIdle())
+    {
+        NextAttack = PauseBetweenAttacks;
+        return;
+    }
+    NextAttack -= DeltaSeconds;
+    const FVector ToPlayer = Player->GetActorLocation() - Enemy->GetActorLocation();
+    const FRotator Facing(0.f, ToPlayer.Rotation().Yaw, 0.f);
+    Enemy->SetActorRotation(Facing);
+    if (AController* Controller = Enemy->GetController())
+    {
+        Controller->SetControlRotation(Facing);
+    }
+    if (ToPlayer.Size2D() > EnemyCombat->GetReach() - 12.f)
+    {
+        Enemy->AddMovementInput(ToPlayer.GetSafeNormal2D(), 1.f, true);
+    }
+    else if (NextAttack <= 0.f)
+    {
+        Enemy->GetCharacterMovement()->StopMovementImmediately();
+        if (EnemyCombat->TryAttack(AttackNumber % 3 == 1))
+        {
+            ++AttackNumber;
+        }
+    }
+}
+
+void AFFDuelArena::QueueMenuKey(FKey Key)
+{
+    // Input devices can send several release events in one frame. Apply each request once.
+    MenuKeys.AddUnique(Key);
+}
+
+void AFFDuelArena::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!Player.IsValid() || !Enemy.IsValid() || !State.IsValid() || !PC.IsValid()
+        || !IsValid(PlayerCombat) || !IsValid(EnemyCombat))
+    {
+        if (PC.IsValid())
+        {
+            DisableInput(PC.Get());
+        }
+        SetActorTickEnabled(false);
+        return;
+    }
+
+    for (const FKey& Key : MenuKeys)
+    {
+        if (Key == EKeys::P) { ToggleSkills(); }
+        else if (Key == EKeys::K) { Save(); }
+        else if (Key == EKeys::L) { Load(); }
+        else { Purchase(Key); }
+    }
+    MenuKeys.Reset();
+
+    if (CanFight())
+    {
+        UpdateOpponent(DeltaSeconds);
+        if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
+        {
+            FaceOpponent();
+        }
+    }
+    Player->GetCharacterMovement()->bOrientRotationToMovement = Round != EFFDuelState::Fighting;
+    if (!PlayerCombat->IsIdle() && !PlayerCombat->IsGuarding())
+    {
+        Player->ConsumeMovementInputVector();
+        Player->StopJumping();
+    }
+
+    FeedbackTime -= DeltaSeconds;
+    HUDDelay -= DeltaSeconds;
+    if (HUD && HUDDelay <= 0.f)
+    {
+        HUD->Refresh(Round, *PlayerCombat, *EnemyCombat, State->GetProgression(), bShowSkills,
+            FeedbackTime > 0.f ? Feedback : FString());
+        HUDDelay = 1.f / 30.f;
+    }
+}
+
+void AFFDuelArena::OnResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender, EFFCombatResult Result)
+{
+    const bool bDealt = Attacker == PlayerCombat && Defender == EnemyCombat;
+    if (Round != EFFDuelState::Fighting || !State.IsValid()
+        || (!bDealt && (Attacker != EnemyCombat || Defender != PlayerCombat)))
+    {
+        return;
+    }
+    if (bDealt && (Result == EFFCombatResult::Hit || Result == EFFCombatResult::Killed))
+    {
+        State->RecordSwordHit();
+    }
+    if (!bDealt && (Result == EFFCombatResult::Blocked || Result == EFFCombatResult::Parried))
+    {
+        State->RecordEffectiveDefense();
+    }
+    RefreshBonuses();
+    switch (Result)
+    {
+    case EFFCombatResult::Hit:
+        Notify(bDealt ? TEXT("Sword hit") : TEXT("Hit taken"));
+        break;
+    case EFFCombatResult::Parried:
+        Notify(TEXT("Parried! Release guard and counter."));
+        break;
+    case EFFCombatResult::Blocked:
+        Notify(TEXT("Blocked"));
+        break;
+    case EFFCombatResult::GuardBroken:
+        Notify(TEXT("Guard broken"));
+        break;
+    case EFFCombatResult::Dodged:
+        Notify(TEXT("Evaded"));
+        break;
+    case EFFCombatResult::Killed:
+        Round = bDealt ? EFFDuelState::Won : EFFDuelState::Lost;
+        CastChecked<ACharacter>(Defender->GetOwner())->GetCharacterMovement()->DisableMovement();
+        CastChecked<ACharacter>(Defender->GetOwner())->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        if (bDealt)
+        {
+            const bool bFirst = State->TryClaimCombatVictory(FFFProgression::DuelVictoryId());
+            bShowSkills = bFirst;
+            Notify(bFirst ? TEXT("Victory! Spend your two skill points.") : TEXT("Victory! First win reward already claimed."));
+        }
+        else
+        {
+            Notify(TEXT("Defeated. You keep your skills and equipment."));
+        }
+        break;
+    }
+}
+
+void AFFDuelArena::RefreshBonuses()
+{
+    const FFFCombatBonuses Bonuses = State->GetProgression().GetCombatBonuses();
+    PlayerCombat->SetBonuses(Bonuses.DamageBonus, Bonuses.MaxStaminaBonus, Bonuses.MaxHealthBonus);
+}
+
+void AFFDuelArena::ToggleSkills()
+{
+    if (Round == EFFDuelState::Fighting)
+    {
+        Notify(TEXT("Choose skills between bouts."));
+        return;
+    }
+    bShowSkills = !bShowSkills;
+    HUDDelay = 0.f;
+}
+
+void AFFDuelArena::Purchase(FKey Key)
+{
+    if (!bShowSkills || Round == EFFDuelState::Fighting || !State.IsValid())
+    {
+        return;
+    }
+    const auto Nodes = FFFProgression::GetSpecialtyNodes();
+    const int32 Index = MakeArrayView(SpecialtyKeys).IndexOfByKey(Key);
+    if (!Nodes.IsValidIndex(Index))
+    {
+        return;
+    }
+    const auto& Node = Nodes[Index];
+    const EFFSpecialtyUnlockResult Result = State->TryUnlockSpecialty(Node.Id);
+    if (Result == EFFSpecialtyUnlockResult::Unlocked)
+    {
+        RefreshBonuses();
+        Notify(Node.Name.ToString() + TEXT(" unlocked"));
+    }
+    else
+    {
+        Notify(FFFProgression::GetUnlockResultText(Result).ToString());
+    }
+}
+
+void AFFDuelArena::Save()
+{
+    if (Round == EFFDuelState::Fighting || Round == EFFDuelState::Lost || !IsValid(PlayerCombat) || !PlayerCombat->IsIdle())
+    {
+        Notify(TEXT("Save while standing safely between bouts."));
+        return;
+    }
+    const bool bSaved = State.IsValid() && UFFCombatSaveGame::SaveDuel(*State.Get(), PlayerCombat->GetHealth(), BaseHealth, Slot);
+    Notify(bSaved ? TEXT("Duel progress saved.") : TEXT("Cannot save. Load an existing duel first."));
+}
+
+void AFFDuelArena::Load()
+{
+    if (Round == EFFDuelState::Fighting)
+    {
+        Notify(TEXT("Load between bouts."));
+        return;
+    }
+    float Health;
+    if (!State.IsValid() || !Player.IsValid() || !Enemy.IsValid()
+        || !UFFCombatSaveGame::LoadDuel(*State.Get(), BaseHealth, Health, Slot))
+    {
+        Notify(TEXT("No compatible duel save found."));
+        return;
+    }
+    ResetArena(Health);
+    Notify(TEXT("Duel progress restored."));
+}
+
+void AFFDuelArena::Notify(const FString& Message)
+{
+    Feedback = Message;
+    FeedbackTime = Round == EFFDuelState::Fighting ? 1.3f : 3.f;
+    HUDDelay = 0.f;
+    UE_LOG(LogFracturedFrontier, Display, TEXT("Duel: %s"), *Message);
+}

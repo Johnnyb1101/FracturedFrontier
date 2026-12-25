@@ -30,3 +30,29 @@ bool AFFPlayerState::TryActivateMarker(const FGuid& MarkerId)
 	ActivatedMarkerId = MarkerId;
 	return true;
 }
+
+FName AFFPlayerState::StarterSwordId()
+{
+	static const FName Id(TEXT("Item.Sword.Training"));
+	return Id;
+}
+
+bool AFFPlayerState::RecordSwordHit()
+{
+	return HasAuthority() && Progression.RecordSwordHit();
+}
+
+bool AFFPlayerState::RecordEffectiveDefense()
+{
+	return HasAuthority() && Progression.RecordEffectiveDefense();
+}
+
+bool AFFPlayerState::TryClaimCombatVictory(FName ClaimId)
+{
+	return HasAuthority() && Progression.TryClaimCombatVictory(ClaimId);
+}
+
+EFFSpecialtyUnlockResult AFFPlayerState::TryUnlockSpecialty(FName NodeId)
+{
+	return HasAuthority() ? Progression.TryUnlockSpecialty(NodeId) : EFFSpecialtyUnlockResult::NotAuthorized;
+}
