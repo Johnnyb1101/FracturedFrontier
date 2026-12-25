@@ -10,6 +10,7 @@
 class UStaticMeshComponent;
 class AFFCampPiece;
 class UFFRegionCamp;
+class UFFMineEncounter;
 struct FFFRegionView;
 
 class AFFPlayerState;
@@ -31,6 +32,7 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFMinePlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
 #endif
@@ -50,12 +52,21 @@ private:
     TObjectPtr<UFFRegionCamp> Camp;
 
     UPROPERTY(VisibleAnywhere, Category="Valley")
+    TObjectPtr<UFFMineEncounter> Mine;
+
+    UPROPERTY(VisibleAnywhere, Category="Valley")
     TObjectPtr<UStaticMeshComponent> Sword;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AFFWorkshopSite>> Sites;
 
     TWeakObjectPtr<AFFCampPiece> OpenChest;
+    TWeakObjectPtr<AFFCampPiece> OpenAnchor;
+    int32 EncounterLife = 0;
+    float RockfallTime = 0.f;
+    uint64 TransitionFrame = MAX_uint64;
+    FString PendingCheckpoint;
+    bool bCheckpointRecovery = false;
     EFFPiece SelectedPiece = EFFPiece::Foundation;
     EFFItem SelectedMaterial = EFFItem::Ore;
     float WarmthSeconds = 0.f;
@@ -65,7 +76,7 @@ private:
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<APlayerController> PC;
     FGuid WorldId;
-    FString Slot = TEXT("FF_Region_Home");
+    FString Slot = TEXT("FF_Region_Mine");
     FString Feedback;
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;
@@ -87,7 +98,19 @@ private:
     void Notify(const FString& Text);
     void Refresh();
     bool IsSafePosition(const FVector& Position, bool bRestoring = false) const;
-    void Save(bool bRecovery);
+    bool Save(bool bRecovery);
+    void Checkpoint(const FString& Message);
+    void CombatKey(FKey Key);
+    void ReleaseGuard();
+    bool CanChallenge() const;
+    void UpdateMine(float DeltaSeconds);
+    void Respawn(int32 Life);
+    void Travel();
+    bool FindLanding(bool bHome, FVector& Target) const;
+    void StopAtLanding();
+    EFFInteractionResult UseMinePiece(AFFCampPiece& Piece);
+    bool AtLocker() const;
+    void DescribeMine(FFFRegionView& View) const;
     void Load(bool bRecovery);
     FString GetSlot(bool bRecovery) const;
     void LogState(const TCHAR* Event) const;

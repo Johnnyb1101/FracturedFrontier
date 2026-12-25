@@ -8,7 +8,13 @@
 #include "Homestead/FFCampPiece.h"
 #include "Player/FFPlayerState.h"
 
-void UFFRegionCamp::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState)
+namespace
+{
+    const FVector MinePost(6260., -580., 0.);
+    constexpr int32 MineIndex = static_cast<int32>(EFFPiece::FieldAnchor);
+}
+
+bool UFFRegionCamp::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState)
 {
     Player = &LocalPlayer;
     State = &LocalState;
@@ -17,6 +23,8 @@ void UFFRegionCamp::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlay
     Home.Owner = LocalState.GetPersistentPlayerId();
     Home.Position = LocalPlayer.GetActorLocation();
     Pieces.SetNum(FFFHomestead::PieceCount);
+    Pieces.Add(Spawn(EFFPiece::FieldAnchor, MinePost));
+    return IsValid(Pieces[MineIndex]);
 }
 
 void UFFRegionCamp::EndPlay(const EEndPlayReason::Type Reason)
@@ -154,11 +162,11 @@ void UFFRegionCamp::HidePreview()
 
 bool UFFRegionCamp::InReach(const AFFCampPiece& Piece) const
 {
-    const EFFPiece Kind = Piece.GetKind();
-    if (!CanAct() || Kind >= EFFPiece::FieldAnchor || Pieces[static_cast<int32>(Kind)].Get() != &Piece)
+    if (!CanAct() || !Pieces.Contains(&Piece))
     {
         return false;
     }
+    const EFFPiece Kind = Piece.GetKind();
     const FVector From = Player->GetActorLocation();
     const FVector To = Piece.GetActorLocation() + FVector(0, 0, 85);
     const double Reach = Player->GetInteractionRange() + (Kind <= EFFPiece::Shelter ? 155. : 65.);
@@ -245,6 +253,27 @@ bool UFFRegionCamp::Restore(const FFFHomestead& Candidate)
             return false;
         }
     }
+    AFFCampPiece* Field = Spawn(EFFPiece::FieldAnchor, MinePost);
+    if (!Field)
+    {
+        DiscardRestored();
+        return false;
+    }
+    Restored.Add(Field);
+    Field->SetActive(Candidate.bFieldActive);
+    for (int32 Index = 0; Index < Candidate.Caches.Num(); ++Index)
+    {
+        const FFFCache& Cache = Candidate.Caches[Index];
+        AFFCampPiece* Marker = CanDrop(Cache.Location, TConstArrayView<FFFCache>(Candidate.Caches.GetData(), Index))
+            ? Spawn(EFFPiece::Cache, Cache.Location) : nullptr;
+        if (!Marker)
+        {
+            DiscardRestored();
+            return false;
+        }
+        Marker->CacheId = Cache.Id;
+        Restored.Add(Marker);
+    }
     const auto* Capsule = Player->GetCapsuleComponent();
     if (GetWorld()->OverlapBlockingTestByChannel(Candidate.Position, FQuat::Identity, ECC_Pawn,
         Capsule->GetCollisionShape(), Query))
@@ -261,4 +290,74 @@ bool UFFRegionCamp::Restore(const FFFHomestead& Candidate)
     Pieces = MoveTemp(Restored);
     Home = Candidate;
     return true;
+}
+
+bool UFFRegionCamp::HasAnchor(EFFPiece Kind) const
+{
+    if (!CanAct() || (Kind != EFFPiece::Anchor && Kind != EFFPiece::FieldAnchor) || !Home.Has(Kind))
+    {
+        return false;
+    }
+    const AFFCampPiece* Anchor = Pieces[static_cast<int32>(Kind)];
+    return IsValid(Anchor) && Anchor->GetActorLocation().Equals(Kind == EFFPiece::Anchor
+        ? Home.GetLocation(Kind) : MinePost, 1.);
+}
+
+bool UFFRegionCamp::CanDrop(const FVector& Point, TConstArrayView<FFFCache> Others) const
+{
+    // Keep the landing, both exits and the rockfall clear. Cache markers never block pawns.
+    if (!FMath::IsWithinInclusive(Point.X, 4700., 6640.) || FMath::Abs(Point.Y) > 840. || Point.Z != 0.
+        || FVector::Dist2D(Point, MinePost) < 210. || FVector::Dist2D(Point, FVector(5860, -580, 0)) < 165.)
+    {
+        return false;
+    }
+    for (const FFFCache& Other : Others)
+    {
+        if (FVector::Dist2D(Point, Other.Location) < 165.) { return false; }
+    }
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(FFMineCache), false, Player.Get());
+    return CheckGround(EFFPiece::Cache, Point, Query).IsEmpty();
+}
+
+bool UFFRegionCamp::FindDrop(FVector From, FVector& Point) const
+{
+    Point = FVector(FMath::Clamp(From.X, 4700., 6640.), FMath::Clamp(From.Y, -840., 840.), 0.);
+    if (CanDrop(Point, Home.Caches)) { return true; }
+
+    // Pick the nearest free bay if the player died on an earlier marker or next to the post.
+    double Best = TNumericLimits<double>::Max();
+    for (double X = 4700.; X <= 6640.; X += 190.)
+    {
+        for (double Y = -800.; Y <= 800.; Y += 200.)
+        {
+            const FVector Bay(X, Y, 0.);
+            const double Distance = FVector::DistSquared2D(Bay, From);
+            if (Distance < Best && CanDrop(Bay, Home.Caches))
+            {
+                Best = Distance;
+                Point = Bay;
+            }
+        }
+    }
+    return Best < TNumericLimits<double>::Max();
+}
+
+void UFFRegionCamp::RemoveCache(AFFCampPiece& Piece)
+{
+    if (Piece.GetKind() == EFFPiece::Cache && Pieces.RemoveSingle(&Piece))
+    {
+        Piece.Destroy();
+    }
+}
+
+void UFFRegionCamp::SetCacheInteraction(bool bEnabled)
+{
+    // The aim box reaches chest height and would intercept the sword's visibility trace.
+    for (AFFCampPiece* Piece : Pieces)
+    {
+        if (IsValid(Piece) && Piece->GetKind() == EFFPiece::Cache)
+        {
+            Piece->SetActorEnableCollision(bEnabled);
+        }
+    }
 }

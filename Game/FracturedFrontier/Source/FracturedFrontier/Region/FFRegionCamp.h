@@ -19,17 +19,22 @@ public:
     FFFHomestead Home;
     TDelegate<EFFInteractionResult(AFFPlayerState&, AFFCampPiece&)> OnUse;
 
-    void Initialize(AFracturedFrontierCharacter& Player, AFFPlayerState& State);
+    bool Initialize(AFracturedFrontierCharacter& Player, AFFPlayerState& State);
     FString Preview(EFFPiece Piece);
     void HidePreview();
     FString Build(EFFPiece Piece, bool bDismantle);
     bool InReach(const AFFCampPiece& Piece) const;
+    bool HasAnchor(EFFPiece Kind) const;
+    bool FindDrop(FVector From, FVector& Point) const;
+    void RemoveCache(AFFCampPiece& Piece);
+    void SetCacheInteraction(bool bEnabled);
     bool Restore(const FFFHomestead& Candidate);
 
 protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    bool CanDrop(const FVector& Point, TConstArrayView<FFFCache> Others) const;
     bool CanAct() const;
     FString Placement(EFFPiece Piece, FVector& Point) const;
     FString CheckGround(EFFPiece Piece, const FVector& Point, const FCollisionQueryParams& Query) const;

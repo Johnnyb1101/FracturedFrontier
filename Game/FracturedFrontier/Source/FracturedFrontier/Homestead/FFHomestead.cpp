@@ -20,7 +20,7 @@ bool FFFHomestead::InWorld(FVector Location, bool bValley)
 {
     return !Location.ContainsNaN()
         && (bValley
-            ? FMath::IsWithinInclusive(Location.X, -1300., 5100.) && FMath::Abs(Location.Y) <= 2200.
+            ? FMath::IsWithinInclusive(Location.X, -1300., 7750.) && FMath::Abs(Location.Y) <= 2200.
             : FMath::IsWithinInclusive(Location.X, -5600., 1450.) && FMath::Abs(Location.Y) <= 1900.);
 }
 
@@ -96,6 +96,12 @@ bool FFFHomestead::IsValid(const FFFInventory& Inventory) const
         return false;
     }
 
+    if ((!bValley && bMineCleared) || (bValley && (bFieldActive != Inventory.IsClaimed(6)
+        || (bFieldActive && !bMineCleared))))
+    {
+        return false;
+    }
+
     // Rebuild the placement constraints in support order, including exact snap and clearance.
     FFFHomestead Placed;
     Placed.bValley = bValley;
@@ -130,13 +136,19 @@ bool FFFHomestead::IsValid(const FFFInventory& Inventory) const
         {
             return false;
         }
-        External[Index] += Stored[Index];
+        if (MineStored[Index] < 0 || MineStored[Index] > FFFInventory::GetItem(static_cast<EFFItem>(Index)).StackLimit
+            || (MineStored[Index] && (!bValley || !bFieldActive || static_cast<EFFItem>(Index) == EFFItem::Herb)))
+        {
+            return false;
+        }
+        External[Index] += Stored[Index] + MineStored[Index];
     }
     bool bSeenActive = false;
     for (const FFFCache& Cache : Caches)
     {
         if (!Cache.Id.IsValid() || Seen.Contains(Cache.Id) || !InWorld(Cache.Location, bValley) || Cache.Location.Z != 0
-            || (Cache.bHadFieldAnchor && !bFieldActive) || (bSeenActive && !Cache.bHadFieldAnchor))
+            || (Cache.bHadFieldAnchor && !bFieldActive) || (bSeenActive && !Cache.bHadFieldAnchor)
+            || (bValley && !Cache.bHadFieldAnchor && Cache.Items[static_cast<int32>(EFFItem::Ember)]))
         {
             return false;
         }
@@ -172,7 +184,8 @@ FText FFFHomestead::CheckRequest(const FFFInventory& Inventory, int32 Revision) 
 
 FText FFFHomestead::Commit(FFFInventory& Inventory, FFFInventory& NextInventory, FFFHomestead& Next)
 {
-    // Only pack materials cross the boundary. Account for wear per durability point,
+    // Reconcile pack transfers in addition to any reward minted directly into storage.
+    // Account for wear per durability point,
     // as required by the workshop revision check, while publishing just one transaction.
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Stored); ++Index)
     {
@@ -269,6 +282,45 @@ FText FFFHomestead::TryStore(FFFInventory& Inventory, EFFItem Item, bool bDeposi
     const int32 Change = bDeposit ? 1 : -1;
     Items.Pack[Index] -= Change;
     Next.Stored[Index] += Change;
+    return Commit(Inventory, Items, Next);
+}
+
+FText FFFHomestead::TryClaimMine(FFFInventory& Inventory, int32 Revision)
+{
+    if (const FText Error = CheckRequest(Inventory, Revision); !Error.IsEmpty())
+    {
+        return Error;
+    }
+    if (!bValley || !bMineCleared || bFieldActive || Inventory.IsClaimed(6))
+    {
+        return LOCTEXT("ClaimMine", "Only a cleared, unclaimed mine can be claimed.");
+    }
+    FFFInventory Items = Inventory;
+    FFFHomestead Next = *this;
+    Next.bFieldActive = true;
+    Items.ClaimedNodes |= 1 << 6;
+    ++Items.External[static_cast<int32>(EFFItem::Ember)];
+    ++Next.MineStored[static_cast<int32>(EFFItem::Ember)];
+    return Commit(Inventory, Items, Next);
+}
+
+FText FFFHomestead::TryMineStore(FFFInventory& Inventory, EFFItem Item, bool bDeposit, int32 Revision)
+{
+    if (const FText Error = CheckRequest(Inventory, Revision); !Error.IsEmpty())
+    {
+        return Error;
+    }
+    const int32 Index = static_cast<int32>(Item);
+    if (!bValley || !bFieldActive || Item >= EFFItem::Sword || Item == EFFItem::Herb
+        || !(bDeposit ? Inventory.GetCount(Item) : MineStored[Index]))
+    {
+        return LOCTEXT("MineStorage", "Select an available material at the claimed mine locker.");
+    }
+    FFFInventory Items = Inventory;
+    FFFHomestead Next = *this;
+    const int32 Change = bDeposit ? 1 : -1;
+    Items.Pack[Index] -= Change;
+    Next.MineStored[Index] += Change;
     return Commit(Inventory, Items, Next);
 }
 
