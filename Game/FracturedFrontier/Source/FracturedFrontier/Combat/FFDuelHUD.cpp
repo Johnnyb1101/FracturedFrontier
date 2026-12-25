@@ -52,7 +52,7 @@ namespace
 }
 
 void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, const UFFCombatComponent& Enemy,
-    const FFFProgression& Progress, bool bShowSkills, const FString& Feedback)
+    const FFFProgression& Progress, bool bShowSkills, const FString& Feedback, bool bWorkshop)
 {
     const bool bFighting = Round == EFFDuelState::Fighting;
     const bool bWindup = bFighting && Enemy.GetPhase() == EFFCombatPhase::Windup;
@@ -92,9 +92,21 @@ void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, c
         Action = bWindup ? TEXT("Watch the gold bar. Parry as it fills.") : TEXT("Close the distance and strike.");
         break;
     }
+    if (bWorkshop && !bFighting)
+    {
+        Title = Round == EFFDuelState::Ready ? TEXT("THE IRON COURT") : Title;
+        Action = Round == EFFDuelState::Lost ? TEXT("[ F ]   Respawn")
+            : bShowSkills ? TEXT("[ P ]   Close specialties") : TEXT("Aim at a resource or the forge and press E");
+        if (bShowSkills && Progress.HasCraftAward() && !Progress.IsSmithingUnlocked()
+            && Progress.GetAvailablePoints() == 1 && !Progress.GetClaimedVictoryId().IsNone())
+        {
+            Action = TEXT("Last point. Save it for Smithing in your pack?");
+        }
+    }
     Label(Banner, Title);
     Label(Prompt, Feedback.IsEmpty() ? Action : Feedback);
     Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      C   Dodge      WASD   Move")
+        : bWorkshop ? TEXT("E   Interact      I   Pack      F   Duel / respawn      P   Skills      K   Save      L   Load")
         : TEXT("E   Duel / respawn      P   Skills      K   Save      L   Load"));
     Skills->SetVisibility(bShowSkills ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (bShowSkills)

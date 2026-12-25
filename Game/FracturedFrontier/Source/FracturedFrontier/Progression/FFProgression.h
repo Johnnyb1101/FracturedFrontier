@@ -47,6 +47,8 @@ public:
     int32 GetSwordProficiency() const { return SwordProficiency; }
     int32 GetDefenseProficiency() const { return DefenseProficiency; }
     int32 GetExperience() const { return Experience; }
+    bool HasCraftAward() const { return bCraftAward; }
+    bool IsSmithingUnlocked() const { return bSmithingUnlocked; }
     int32 GetEarnedPoints() const { return EarnedPoints; }
     int32 GetSpentPoints() const { return SpentPoints; }
     int32 GetAvailablePoints() const { return EarnedPoints - SpentPoints; }
@@ -58,6 +60,10 @@ public:
 private:
     friend class AFFPlayerState;
     friend class UFFCombatSaveGame;
+    friend class UFFWorkshopSaveGame;
+
+    bool TryClaimCraftAward();
+    EFFSpecialtyUnlockResult TryUnlockSmithing();
 
     bool RecordSwordHit();
     bool RecordEffectiveDefense();
@@ -86,4 +92,10 @@ private:
 
     UPROPERTY(SaveGame)
     TArray<FName> UnlockedNodes;
+
+    UPROPERTY(SaveGame)
+    bool bCraftAward = false;
+
+    UPROPERTY(SaveGame)
+    bool bSmithingUnlocked = false;
 };

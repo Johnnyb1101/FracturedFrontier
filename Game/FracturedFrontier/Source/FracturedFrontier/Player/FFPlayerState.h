@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerState.h"
+#include "Inventory/FFInventory.h"
 #include "Progression/FFProgression.h"
 #include "FFPlayerState.generated.h"
 
@@ -22,8 +23,12 @@ public:
 	FGuid GetActivatedMarkerId() const { return ActivatedMarkerId; }
 	bool TryActivateMarker(const FGuid& MarkerId);
 
-	FName GetEquippedSwordId() const { return EquippedSwordId; }
+	FName GetEquippedSwordId() const { return Inventory.IsEquipped() ? FName(TEXT("Item.Sword.Iron")) : EquippedSwordId; }
 	const FFFProgression& GetProgression() const { return Progression; }
+	const FFFInventory& GetInventory() const { return Inventory; }
+	FFFInventory& EditInventory() { return Inventory; }
+	bool TryClaimCraftAward();
+	EFFSpecialtyUnlockResult TryUnlockSmithing();
 	bool RecordSwordHit();
 	bool RecordEffectiveDefense();
 	bool TryClaimCombatVictory(FName ClaimId);
@@ -35,9 +40,11 @@ protected:
 private:
 	friend class UFFCombatSaveGame;
 	friend class UFFPrototypeSaveGame;
+	friend class UFFWorkshopSaveGame;
 
 	FGuid PersistentPlayerId;
 	FGuid ActivatedMarkerId;
 	FName EquippedSwordId = StarterSwordId();
 	FFFProgression Progression;
+	FFFInventory Inventory;
 };

@@ -52,7 +52,7 @@ void UFFCombatSaveGame::Serialize(FArchive& Ar)
 bool UFFCombatSaveGame::IsValidDuel(float BaseMaxHealth) const
 {
     if (GetClass() != StaticClass() || Version != CurrentVersion || EncounterId != DuelEncounterId() || !PersistentPlayerId.IsValid()
-        || EquippedSwordId != AFFPlayerState::StarterSwordId() || !Progression.IsValid()
+        || EquippedSwordId != AFFPlayerState::StarterSwordId() || !Progression.IsValid() || Progression.HasCraftAward()
         || !FMath::IsFinite(BaseMaxHealth) || BaseMaxHealth <= 0.0f)
     {
         return false;
