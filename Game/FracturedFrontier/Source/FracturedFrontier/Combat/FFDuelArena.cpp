@@ -10,6 +10,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Homestead/FFHomesteadDirector.h"
 #include "InputAction.h"
 #include "Kismet/GameplayStatics.h"
 #include "Persistence/FFCombatSaveGame.h"
@@ -114,6 +115,11 @@ void AFFDuelArena::BeginPlay()
     {
         Slot = TEXT("FF_Test_Workshop");
         Workshop->Initialize(*this);
+        if (Homestead)
+        {
+            Slot = TEXT("FF_Test_Homestead");
+            Homestead->Initialize(*this);
+        }
     }
     else if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
     {
@@ -139,7 +145,7 @@ void AFFDuelArena::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
-void AFFDuelArena::ResetArena(float Health)
+void AFFDuelArena::ResetArena(float Health, const FVector* Arrival)
 {
     Round = EFFDuelState::Ready;
     if (Workshop)
@@ -152,7 +158,7 @@ void AFFDuelArena::ResetArena(float Health)
     RefreshBonuses();
     PlayerCombat->ResetCombat(Health);
     EnemyCombat->ResetCombat();
-    ReturnToStart(*Player.Get(), Home);
+    ReturnToStart(*Player.Get(), Arrival ? FTransform(Home.GetRotation(), *Arrival) : Home);
     ReturnToStart(*Enemy.Get(), GetActorTransform());
     PC->SetControlRotation(FRotator(-12.f, Home.Rotator().Yaw, 0.f));
     HUDDelay = 0.f;
@@ -164,6 +170,10 @@ void AFFDuelArena::Challenge()
     {
         return;
     }
+    if (Homestead && !Homestead->PrepareChallenge())
+    {
+        return;
+    }
     if (Round == EFFDuelState::Lost)
     {
         ResetArena();
@@ -172,7 +182,8 @@ void AFFDuelArena::Challenge()
     }
 
     // Rematches replenish both fighters. A restored challenge keeps the saved health.
-    ResetArena(Round == EFFDuelState::Ready ? PlayerCombat->GetHealth() : -1.f);
+    const FVector CourtStart(-254, 0, 100);
+    ResetArena(Round == EFFDuelState::Ready ? PlayerCombat->GetHealth() : -1.f, Homestead ? &CourtStart : nullptr);
     Round = EFFDuelState::Fighting;
     if (Workshop)
     {
@@ -303,6 +314,10 @@ void AFFDuelArena::Tick(float DeltaSeconds)
 
     for (const FKey& Key : MenuKeys)
     {
+        if (Homestead && Homestead->HandleKey(Key))
+        {
+            continue;
+        }
         if (Key == EKeys::P) { ToggleSkills(); }
         else if (Key == EKeys::K) { Save(); }
         else if (Key == EKeys::L) { Load(); }
@@ -314,6 +329,10 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         }
     }
     MenuKeys.Reset();
+    if (Homestead)
+    {
+        Homestead->Update(DeltaSeconds);
+    }
     if (Workshop)
     {
         Workshop->Update(DeltaSeconds);
@@ -340,7 +359,7 @@ void AFFDuelArena::Tick(float DeltaSeconds)
     {
         const bool bGuide = Workshop && !bShowSkills && (Round == EFFDuelState::Ready || Round == EFFDuelState::Won);
         HUD->Refresh(Round, *PlayerCombat, *EnemyCombat, State->GetProgression(), bShowSkills,
-            FeedbackTime > 0.f ? Feedback : bGuide ? Workshop->GetGuide() : FString(), Workshop != nullptr);
+            FeedbackTime > 0.f ? Feedback : bGuide ? Workshop->GetGuide() : FString(), Workshop != nullptr, Homestead != nullptr);
         HUDDelay = 1.f / 30.f;
     }
 }
@@ -407,6 +426,10 @@ void AFFDuelArena::OnResult(UFFCombatComponent* Attacker, UFFCombatComponent* De
         if (Workshop)
         {
             Workshop->RefreshSites();
+        }
+        if (Homestead)
+        {
+            Homestead->FinishChallenge(bDealt);
         }
         break;
     }
@@ -475,6 +498,11 @@ void AFFDuelArena::Save(bool bRecovery)
         Notify(TEXT("Save while standing safely between bouts."));
         return;
     }
+    if (Homestead)
+    {
+        Homestead->Save(bRecovery);
+        return;
+    }
     if (Workshop)
     {
         Workshop->Save(bRecovery);
@@ -489,6 +517,11 @@ void AFFDuelArena::Load(bool bRecovery)
     if (Round == EFFDuelState::Fighting)
     {
         Notify(TEXT("Load between bouts."));
+        return;
+    }
+    if (Homestead)
+    {
+        Homestead->Load(bRecovery);
         return;
     }
     if (Workshop)

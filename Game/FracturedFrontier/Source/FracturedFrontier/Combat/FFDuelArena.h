@@ -7,6 +7,7 @@
 
 class ACharacter;
 class AFFPlayerState;
+class AFFHomesteadDirector;
 class AFFWorkshop;
 class UFFCombatComponent;
 class UFFDuelHUD;
@@ -31,13 +32,18 @@ protected:
 
 private:
     friend class AFFWorkshop;
+    friend class AFFHomesteadDirector;
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFHomesteadPlayTest;
     friend class FFFDuelPlayTest;
     friend class FFFWorkshopPlayTest;
 #endif
 
     UPROPERTY(EditInstanceOnly, Category="Duel")
     TObjectPtr<AFFWorkshop> Workshop;
+
+    UPROPERTY(EditInstanceOnly, Category="Duel")
+    TObjectPtr<AFFHomesteadDirector> Homestead;
 
     UPROPERTY(EditInstanceOnly, Category="Duel")
     TSubclassOf<UFFDuelHUD> HUDClass;
@@ -92,7 +98,7 @@ private:
     TArray<FKey, TInlineAllocator<7>> MenuKeys;
 
     void QueueMenuKey(FKey Key);
-    void ResetArena(float Health = -1.f);
+    void ResetArena(float Health = -1.f, const FVector* Arrival = nullptr);
     void Challenge();
     void UpdateOpponent(float DeltaSeconds);
     void FaceOpponent();

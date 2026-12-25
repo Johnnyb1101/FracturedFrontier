@@ -118,6 +118,7 @@ bool FFFInventory::IsValid() const
 {
     static_assert(UE_ARRAY_COUNT(Pack) == ItemIndex(EFFItem::Count));
     static_assert(UE_ARRAY_COUNT(Stash) == ItemIndex(EFFItem::Count));
+    static_assert(UE_ARRAY_COUNT(External) == ItemIndex(EFFItem::Sword));
     if (ClaimedNodes < 0 || ClaimedNodes >= (1 << NodeCount) || Revision < 0 || Revision == MAX_int32
         || Quality < 0 || Quality > 2 || Durability < 0 || Durability > GetMaxDurability()
         || Proficiency < Quality || Proficiency > Quality + GetItem(EFFItem::Tonic).StackLimit)
@@ -150,7 +151,8 @@ bool FFFInventory::IsValid() const
         const int32 Spent = (Quality > 0 ? GetRecipe(EFFRecipe::Forge).Inputs[Index] : 0)
             + (Quality == 2 ? GetRecipe(EFFRecipe::Temper).Inputs[Index] : 0)
             + (Proficiency - Quality) * GetRecipe(EFFRecipe::Brew).Inputs[Index];
-        if (Pack[Index] + Stash[Index] + Spent != Yields[Index])
+        if (External[Index] < 0 || External[Index] > Yields[Index]
+            || Pack[Index] + Stash[Index] + External[Index] + Spent != Yields[Index])
         {
             return false;
         }
@@ -168,6 +170,7 @@ bool FFFInventory::operator==(const FFFInventory& Other) const
     return Revision == Other.Revision && ClaimedNodes == Other.ClaimedNodes && Proficiency == Other.Proficiency
         && Quality == Other.Quality && Durability == Other.Durability && bEquipped == Other.bEquipped
         && FMemory::Memcmp(Pack, Other.Pack, sizeof(Pack)) == 0
+        && FMemory::Memcmp(External, Other.External, sizeof(External)) == 0
         && FMemory::Memcmp(Stash, Other.Stash, sizeof(Stash)) == 0;
 }
 
@@ -182,24 +185,37 @@ FText FFFInventory::CheckRequest(int32 ExpectedRevision) const
 
 FText FFFInventory::CommitChange(FFFInventory& Next)
 {
-    if (Next.GetSlots() > PackSlots)
+    if (const FText Error = Next.FinalizeChange(); !Error.IsEmpty())
+    {
+        return Error;
+    }
+    *this = Next;
+    return FText::GetEmpty();
+}
+
+FText FFFInventory::FinalizeChange(int32 Steps)
+{
+    if (Steps < 1 || Revision >= MAX_int32 - Steps)
+    {
+        return LOCTEXT("InvalidState", "Inventory unavailable.");
+    }
+    if (GetSlots() > PackSlots)
     {
         return LOCTEXT("PackFull", "Pack full. Free a slot at the bench.");
     }
-    if (Next.GetSlots(true) > StashSlots)
+    if (GetSlots(true) > StashSlots)
     {
         return LOCTEXT("StashFull", "Bench stash full.");
     }
-    if (Next.GetWeight() > MaxWeight)
+    if (GetWeight() > MaxWeight)
     {
         return LOCTEXT("Overweight", "Too heavy. Store items at the bench.");
     }
-    ++Next.Revision;
-    if (!Next.IsValid())
+    Revision += Steps;
+    if (!IsValid())
     {
         return LOCTEXT("InvalidChange", "Invalid inventory change.");
     }
-    *this = Next;
     return FText::GetEmpty();
 }
 
