@@ -5,7 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "Interaction/FFInteractionTypes.h"
 #include "Logging/LogMacros.h"
+#include "Misc/Optional.h"
 #include "FracturedFrontierCharacter.generated.h"
 
 class USpringArmComponent;
@@ -14,6 +16,7 @@ class UInputAction;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
+DECLARE_MULTICAST_DELEGATE_OneParam(FFFOnInteractionResult, EFFInteractionResult);
 
 /**
  *  A simple player-controllable third person character
@@ -50,15 +53,36 @@ protected:
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* MouseLookAction;
 
+	/** Optional hold-to-sprint action. */
+	UPROPERTY(EditDefaultsOnly, Category="Input")
+	TObjectPtr<UInputAction> SprintAction;
+
+	/** Optional action for interacting with the aimed target. */
+	UPROPERTY(EditDefaultsOnly, Category="Input")
+	TObjectPtr<UInputAction> InteractAction;
+
+	UPROPERTY(EditDefaultsOnly, Category="Movement", meta=(ClampMin="0"))
+	float SprintSpeed = 750.0f;
+
+	/** Maximum distance from the character to the target hit point, in centimeters. */
+	UPROPERTY(EditDefaultsOnly, Category="Interaction", meta=(ClampMin="1"))
+	float InteractionRange = 300.0f;
+
 public:
 
 	/** Constructor */
 	AFracturedFrontierCharacter();
 
+	EFFInteractionResult TryInteract();
+
+	FFFOnInteractionResult OnInteractionResult;
+
 protected:
 
 	/** Initialize input action bindings */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
+
+	virtual void UnPossessed() override;
 
 protected:
 
@@ -93,4 +117,20 @@ public:
 
 	/** Returns FollowCamera subobject **/
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
+
+private:
+	void StartSprint();
+	void StopSprint();
+	void Interact();
+
+	static FVector GetInteractionAimEnd(const FVector& CameraLocation, const FVector& AimDirection,
+		const FVector& PawnLocation, float Reach);
+	static bool IsWithinInteractionRange(const FVector& PawnLocation, const FVector& ImpactPoint, float Reach);
+
+	TOptional<float> WalkSpeedBeforeSprint;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FFFInteractionAimTest;
+	friend class FFFInteractionReachTest;
+#endif
 };

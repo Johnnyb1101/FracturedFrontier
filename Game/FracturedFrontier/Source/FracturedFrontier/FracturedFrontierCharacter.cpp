@@ -3,7 +3,9 @@
 
 #include "FracturedFrontierCharacter.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
 #include "Camera/CameraComponent.h"
+#include "CollisionQueryParams.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -12,6 +14,8 @@
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
 #include "FracturedFrontier.h"
+#include "Interaction/FFInteractable.h"
+#include "Player/FFPlayerState.h"
 
 AFracturedFrontierCharacter::AFracturedFrontierCharacter()
 {
@@ -66,11 +70,113 @@ void AFracturedFrontierCharacter::SetupPlayerInputComponent(UInputComponent* Pla
 
 		// Looking
 		EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AFracturedFrontierCharacter::Look);
+
+		if (SprintAction)
+		{
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Started, this, &AFracturedFrontierCharacter::StartSprint);
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Completed, this, &AFracturedFrontierCharacter::StopSprint);
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Canceled, this, &AFracturedFrontierCharacter::StopSprint);
+		}
+
+		if (InteractAction)
+		{
+			EnhancedInputComponent->BindAction(InteractAction, ETriggerEvent::Started, this, &AFracturedFrontierCharacter::Interact);
+		}
 	}
 	else
 	{
 		UE_LOG(LogFracturedFrontier, Error, TEXT("'%s' Failed to find an Enhanced Input component! This template is built to use the Enhanced Input system. If you intend to use the legacy system, then you will need to update this C++ file."), *GetNameSafe(this));
 	}
+}
+
+void AFracturedFrontierCharacter::UnPossessed()
+{
+	StopSprint();
+	Super::UnPossessed();
+}
+
+void AFracturedFrontierCharacter::StartSprint()
+{
+	if (WalkSpeedBeforeSprint.IsSet())
+	{
+		return;
+	}
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	WalkSpeedBeforeSprint = Movement->MaxWalkSpeed;
+	Movement->MaxWalkSpeed = FMath::Max(Movement->MaxWalkSpeed, SprintSpeed);
+}
+
+void AFracturedFrontierCharacter::StopSprint()
+{
+	if (WalkSpeedBeforeSprint.IsSet())
+	{
+		GetCharacterMovement()->MaxWalkSpeed = WalkSpeedBeforeSprint.GetValue();
+		WalkSpeedBeforeSprint.Reset();
+	}
+}
+
+void AFracturedFrontierCharacter::Interact()
+{
+	OnInteractionResult.Broadcast(TryInteract());
+}
+
+EFFInteractionResult AFracturedFrontierCharacter::TryInteract()
+{
+	const UWorld* World = GetWorld();
+	AFFPlayerState* Player = GetPlayerState<AFFPlayerState>();
+	if (!World || !GetController() || !IsValid(Player))
+	{
+		return EFFInteractionResult::InvalidState;
+	}
+
+	const FVector PawnLocation = GetActorLocation();
+	const FVector CameraLocation = FollowCamera->GetComponentLocation();
+	const FVector AimEnd = GetInteractionAimEnd(CameraLocation, FollowCamera->GetForwardVector(), PawnLocation,
+		InteractionRange);
+	const FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(FFInteraction), false, this);
+
+	FHitResult AimHit;
+	if (!World->LineTraceSingleByChannel(AimHit, CameraLocation, AimEnd, ECC_Visibility, TraceParams))
+	{
+		return EFFInteractionResult::NoTarget;
+	}
+
+	AActor* TargetActor = AimHit.GetActor();
+	IFFInteractable* Target = IsValid(TargetActor) ? Cast<IFFInteractable>(TargetActor) : nullptr;
+	if (!Target)
+	{
+		return EFFInteractionResult::InvalidTarget;
+	}
+
+	if (!IsWithinInteractionRange(PawnLocation, AimHit.ImpactPoint, InteractionRange))
+	{
+		return EFFInteractionResult::OutOfRange;
+	}
+
+	FHitResult ReachHit;
+	if (World->LineTraceSingleByChannel(ReachHit, PawnLocation, AimHit.ImpactPoint, ECC_Visibility, TraceParams)
+		&& ReachHit.GetActor() != TargetActor)
+	{
+		return EFFInteractionResult::Obstructed;
+	}
+
+	return Target->TryInteract(*Player);
+}
+
+FVector AFracturedFrontierCharacter::GetInteractionAimEnd(const FVector& CameraLocation, const FVector& AimDirection,
+	const FVector& PawnLocation, float Reach)
+{
+	// Look beyond reach so a visible target can report that it is too far away.
+	constexpr float MinimumAimDistance = 1000.0f;
+	const double CameraOffset = FMath::Max(0.0, FVector::DotProduct(PawnLocation - CameraLocation, AimDirection));
+	return CameraLocation + AimDirection * (CameraOffset + FMath::Max(MinimumAimDistance, Reach));
+}
+
+bool AFracturedFrontierCharacter::IsWithinInteractionRange(const FVector& PawnLocation, const FVector& ImpactPoint,
+	float Reach)
+{
+	return FVector::DistSquared(PawnLocation, ImpactPoint) <= FMath::Square(static_cast<double>(Reach));
 }
 
 void AFracturedFrontierCharacter::Move(const FInputActionValue& Value)
