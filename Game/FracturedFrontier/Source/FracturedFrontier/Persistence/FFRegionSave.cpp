@@ -13,16 +13,26 @@ namespace FFRegionSave
     namespace
     {
         constexpr uint32 RegionMagic = 0x47524646; // FFRG
-        constexpr uint32 SchemaVersion = 1;
-        constexpr uint32 ValleyLayout = 1;
+        constexpr uint32 SchemaVersion = 2;
+        constexpr uint32 ValleyLayout = 2;
         constexpr uint32 ValleyIronId = 0x314E5249; // IRN1, mapped to inventory node 0 in layout 1
+        constexpr uint32 HomeNodes = 0x324D4954; // TIM2, ore 0/1 and timber 2/3 in layout 2
         constexpr int32 HeaderBytes = 48; // Four uint32 identifiers and two GUIDs.
-        constexpr int32 PayloadBytes = HeaderBytes + 8 + 28 + 6; // Generation, pose and ore.
-        constexpr int32 SnapshotBytes = PayloadBytes + 4; // Trailing CRC.
+        constexpr int32 CommonBytes = HeaderBytes + 8 + 28; // Generation and pose.
+        constexpr int32 LegacyBytes = CommonBytes + 6 + 4; // Ore and CRC.
+        // Claims/revision, two materials in four ledgers, sword, warmth, five GUID/position pairs, CRC.
+        constexpr int32 SnapshotBytes = CommonBytes + 8 + 32 + 17 + 4 + 5 * 40 + 4;
+        static_assert(FFFHomestead::PieceCount == 5);
+
+        bool IsLegacySlot(const FString& Slot)
+        {
+            return Slot.StartsWith(TEXT("FF_Region_Valley"), ESearchCase::CaseSensitive);
+        }
 
         bool IsRegionSlot(const FString& Slot, bool bTemporaryOnly = false)
         {
-            for (const FString& Root : { FString(TEXT("FF_Region_Valley")), FString(TEXT("FF_Region_Valley_Recovery")) })
+            for (const FString& Root : { FString(TEXT("FF_Region_Valley")), FString(TEXT("FF_Region_Valley_Recovery")),
+                FString(TEXT("FF_Region_Home")), FString(TEXT("FF_Region_Home_Recovery")) })
             {
                 if (!bTemporaryOnly && Slot.Equals(Root, ESearchCase::CaseSensitive))
                 {
@@ -85,13 +95,20 @@ struct FFFRegionSnapshot
     static bool Validate(const FFRegionSave::FRecord& Value)
     {
         const FFFInventory& Items = Value.Inventory;
-        FFFInventory Replayed;
+        const FFFHomestead& Home = Value.Home;
         return Value.WorldId.IsValid() && Value.PlayerId.IsValid() && FMath::IsFinite(Value.Yaw)
             && FMath::IsWithinInclusive(Value.Position.X, -1300.0, 5100.0)
             && FMath::IsWithinInclusive(Value.Position.Y, -2200.0, 2200.0)
             && FMath::IsWithinInclusive(Value.Position.Z, 0.0, 500.0)
-            && Items.IsValid() && RestoreOre(Replayed, Items.IsClaimed(0), Items.GetCount(EFFItem::Ore, true),
-                Items.GetRevision()) && Replayed == Items;
+            && FMath::IsFinite(Value.WarmthSeconds) && FMath::IsWithinInclusive(Value.WarmthSeconds, 0.f, 90.f)
+            && Home.bValley && Home.Owner == Value.PlayerId && Home.Position == Value.Position
+            && Home.Life == 1 && Home.ClockSeconds == 60.0 && !Home.bFieldActive && Home.Caches.IsEmpty()
+            && Home.IsValid(Items) && (Items.ClaimedNodes & ~0xf) == 0
+            && Items.Quality <= 1 && Items.Proficiency == Items.Quality && Items.Durability == Items.GetMaxDurability()
+            && !Items.GetCount(EFFItem::Sword, true)
+            // Each structure or unit in a chest took at least one additional transaction.
+            && Items.Revision >= static_cast<int32>(FMath::CountBits(static_cast<uint32>(Items.ClaimedNodes)))
+                + Items.GetSlots(true) + Items.Proficiency + Items.bEquipped + Items.External[0] + Items.External[1];
     }
 
     static bool Apply(AFFPlayerState& Player, const FFRegionSave::FRecord& Value)
@@ -105,16 +122,43 @@ struct FFFRegionSnapshot
         return true;
     }
 
-    bool Transfer(FArchive& Ar)
+    bool TransferHome(FArchive& Ar)
+    {
+        FFFInventory& Items = Record.Inventory;
+        FFFHomestead& Home = Record.Home;
+        Ar << Items.ClaimedNodes << Items.Revision;
+        for (int32 Index = 0; Index < 2; ++Index) // Ore, timber
+        {
+            Ar << Items.Pack[Index] << Items.Stash[Index] << Items.External[Index] << Home.Stored[Index];
+        }
+        uint8 Equipped = Items.bEquipped;
+        Ar << Items.Pack[static_cast<int32>(EFFItem::Sword)] << Items.Quality << Items.Durability << Items.Proficiency;
+        Ar << Equipped << Record.WarmthSeconds;
+        if (Equipped > 1)
+        {
+            return false;
+        }
+        Items.bEquipped = Equipped != 0;
+        for (int32 Index = 0; Index < FFFHomestead::PieceCount; ++Index)
+        {
+            FVector& Location = Home.Locations[Index];
+            Ar << Home.PieceIds[Index] << Location.X << Location.Y << Location.Z;
+        }
+        return !Ar.IsError();
+    }
+
+    bool Transfer(FArchive& Ar, bool bLegacy)
     {
         using namespace FFRegionSave;
+        const int32 PayloadBytes = (bLegacy ? LegacyBytes : SnapshotBytes) - 4;
         uint32 Magic = RegionMagic;
         uint32 Version = SchemaVersion;
         uint32 Layout = ValleyLayout;
-        uint32 Deposit = ValleyIronId;
+        uint32 Deposit = HomeNodes;
         Ar << Magic << Version << Layout << Deposit << Record.WorldId << Record.PlayerId;
-        if (Ar.IsError() || Magic != RegionMagic || Version != SchemaVersion || Layout != ValleyLayout
-            || Deposit != ValleyIronId || !Record.WorldId.IsValid() || !Record.PlayerId.IsValid())
+        if (Ar.IsError() || Magic != RegionMagic || Version != (bLegacy ? 1u : SchemaVersion)
+            || Layout != (bLegacy ? 1u : ValleyLayout) || Deposit != (bLegacy ? ValleyIronId : HomeNodes)
+            || !Record.WorldId.IsValid() || !Record.PlayerId.IsValid())
         {
             return false;
         }
@@ -123,7 +167,7 @@ struct FFFRegionSnapshot
         if (Ar.IsLoading())
         {
             State = EState::Damaged;
-            if (Bytes.Num() != SnapshotBytes)
+            if (Bytes.Num() != PayloadBytes + 4)
             {
                 return false;
             }
@@ -136,17 +180,31 @@ struct FFFRegionSnapshot
             State = EState::Protected;
         }
 
-        uint8 Claimed = Record.Inventory.IsClaimed(0);
-        uint8 Stored = static_cast<uint8>(Record.Inventory.GetCount(EFFItem::Ore, true));
-        int32 Revision = Record.Inventory.GetRevision();
         Ar << Generation << Record.Position.X << Record.Position.Y << Record.Position.Z << Record.Yaw;
-        Ar << Claimed << Stored << Revision;
-        return !Ar.IsError() && Generation > 0
-            && (Ar.IsSaving() || (Ar.Tell() == PayloadBytes && RestoreOre(Record.Inventory, Claimed, Stored, Revision)))
-            && Validate(Record);
+        if (Ar.IsLoading())
+        {
+            Record.Home.bValley = true;
+            Record.Home.Owner = Record.PlayerId;
+            Record.Home.Position = Record.Position;
+        }
+        if (bLegacy)
+        {
+            uint8 Claimed = 0, Stored = 0;
+            int32 Revision = 0;
+            Ar << Claimed << Stored << Revision;
+            if (!RestoreOre(Record.Inventory, Claimed, Stored, Revision))
+            {
+                return false;
+            }
+        }
+        else if (!TransferHome(Ar))
+        {
+            return false;
+        }
+        return !Ar.IsError() && Generation > 0 && Ar.Tell() == PayloadBytes && Validate(Record);
     }
 
-    void Read(const FString& Path)
+    void Read(const FString& Path, bool bLegacy)
     {
         if (!IFileManager::Get().FileExists(*Path))
         {
@@ -154,7 +212,8 @@ struct FFFRegionSnapshot
         }
         State = EState::Protected;
         TUniquePtr<FArchive> File(IFileManager::Get().CreateFileReader(*Path));
-        if (!File || File->TotalSize() < FFRegionSave::HeaderBytes || File->TotalSize() > FFRegionSave::SnapshotBytes)
+        const int32 MaxBytes = bLegacy ? FFRegionSave::LegacyBytes : FFRegionSave::SnapshotBytes;
+        if (!File || File->TotalSize() < FFRegionSave::HeaderBytes || File->TotalSize() > MaxBytes)
         {
             return;
         }
@@ -165,7 +224,7 @@ struct FFFRegionSnapshot
             return;
         }
         FMemoryReader Reader(Bytes);
-        if (Transfer(Reader))
+        if (Transfer(Reader, bLegacy))
         {
             State = EState::Valid;
         }
@@ -188,8 +247,8 @@ namespace FFRegionSave
                 {
                     return EResult::Invalid;
                 }
-                Copies[0].Read(RegionPath(Slot, 0));
-                Copies[1].Read(RegionPath(Slot, 1));
+                Copies[0].Read(RegionPath(Slot, 0), IsLegacySlot(Slot));
+                Copies[1].Read(RegionPath(Slot, 1), IsLegacySlot(Slot));
                 const FFFRegionSnapshot& A = Copies[0];
                 const FFFRegionSnapshot& B = Copies[1];
                 if (A.State == EState::Valid && B.State == EState::Valid)
@@ -230,6 +289,10 @@ namespace FFRegionSave
 
     EResult Save(const FString& Slot, const FRecord& Record)
     {
+        if (IsRegionSlot(Slot) && IsLegacySlot(Slot))
+        {
+            return EResult::Protected;
+        }
         FRegionPair Pair;
         const EResult Result = Pair.Inspect(Slot);
         if (Result == EResult::Protected || Result == EResult::Invalid)
@@ -249,7 +312,7 @@ namespace FFRegionSave
             Next.Generation = Previous.Generation + 1;
         }
         FMemoryWriter Writer(Next.Bytes);
-        if (!Next.Transfer(Writer))
+        if (!Next.Transfer(Writer, false))
         {
             return EResult::Invalid;
         }
@@ -263,7 +326,7 @@ namespace FFRegionSave
             return EResult::WriteFailed;
         }
         FFFRegionSnapshot Readback;
-        Readback.Read(Path);
+        Readback.Read(Path, false);
         return Readback.State == FFFRegionSnapshot::EState::Valid && Readback.Bytes == Next.Bytes
             ? EResult::Success : EResult::WriteFailed;
     }

@@ -16,9 +16,12 @@ EFFItem FFFHomestead::GetCost(EFFPiece Piece)
     return Piece <= EFFPiece::Anchor ? EFFItem::Ore : EFFItem::Count;
 }
 
-bool FFFHomestead::InWorld(FVector Location)
+bool FFFHomestead::InWorld(FVector Location, bool bValley)
 {
-    return !Location.ContainsNaN() && Location.X >= -5600 && Location.X <= 1450 && FMath::Abs(Location.Y) <= 1900;
+    return !Location.ContainsNaN()
+        && (bValley
+            ? FMath::IsWithinInclusive(Location.X, -1300., 5100.) && FMath::Abs(Location.Y) <= 2200.
+            : FMath::IsWithinInclusive(Location.X, -5600., 1450.) && FMath::Abs(Location.Y) <= 1900.);
 }
 
 bool FFFHomestead::Has(EFFPiece Piece) const
@@ -47,12 +50,16 @@ FText FFFHomestead::CheckPlacement(EFFPiece Piece, FVector Location) const
         return LOCTEXT("Unique", "Only one of each home piece is allowed.");
     }
     const double Radius = GetRadius(Piece);
-    if (!InWorld(Location) || Location.Z != 0 || Location.X - Radius < -5100 || Location.X + Radius > -2000
-        || FMath::Abs(Location.Y) + Radius > 1450)
+    const bool bInsideBuildingGround = bValley
+        ? Location.X - Radius >= -1000. && Location.X + Radius <= 1100.
+            && Location.Y - Radius >= 320. && Location.Y + Radius <= 1800.
+        : Location.X - Radius >= -5100. && Location.X + Radius <= -2000.
+            && FMath::Abs(Location.Y) + Radius <= 1450.;
+    if (!InWorld(Location, bValley) || Location.Z != 0 || !bInsideBuildingGround)
     {
         return LOCTEXT("Bounds", "Keep the entire piece on the flat building ground.");
     }
-    if (FVector::Dist2D(Location, FVector(-3100, 0, 0)) < 240 + Radius)
+    if (!bValley && FVector::Dist2D(Location, FVector(-3100, 0, 0)) < 240 + Radius)
     {
         return LOCTEXT("Start", "Leave the starting area clear.");
     }
@@ -84,13 +91,14 @@ bool FFFHomestead::IsValid(const FFFInventory& Inventory) const
 {
     if (!Owner.IsValid() || !Inventory.IsValid() || Life <= 0 || Caches.Num() > MaxCaches || Caches.Num() >= Life
         || !FMath::IsFinite(ClockSeconds) || ClockSeconds < 0 || ClockSeconds >= 240
-        || !InWorld(Position) || Position.Z < 0 || Position.Z > 500)
+        || !InWorld(Position, bValley) || Position.Z < 0 || Position.Z > 500)
     {
         return false;
     }
 
     // Rebuild the placement constraints in support order, including exact snap and clearance.
     FFFHomestead Placed;
+    Placed.bValley = bValley;
     TSet<FGuid> Seen;
     Seen.Add(Owner);
     int32 External[4] = {};
@@ -127,7 +135,7 @@ bool FFFHomestead::IsValid(const FFFInventory& Inventory) const
     bool bSeenActive = false;
     for (const FFFCache& Cache : Caches)
     {
-        if (!Cache.Id.IsValid() || Seen.Contains(Cache.Id) || !InWorld(Cache.Location) || Cache.Location.Z != 0
+        if (!Cache.Id.IsValid() || Seen.Contains(Cache.Id) || !InWorld(Cache.Location, bValley) || Cache.Location.Z != 0
             || (Cache.bHadFieldAnchor && !bFieldActive) || (bSeenActive && !Cache.bHadFieldAnchor))
         {
             return false;
@@ -266,7 +274,7 @@ FText FFFHomestead::TryStore(FFFInventory& Inventory, EFFItem Item, bool bDeposi
 
 FText FFFHomestead::TryDeath(FFFInventory& Inventory, int32 ExpectedLife, FVector Location)
 {
-    if (!IsValid(Inventory) || Life != ExpectedLife || Life == MAX_int32 || !InWorld(Location) || Location.Z != 0)
+    if (!IsValid(Inventory) || Life != ExpectedLife || Life == MAX_int32 || !InWorld(Location, bValley) || Location.Z != 0)
     {
         return LOCTEXT("Death", "Invalid death event or cache location.");
     }

@@ -95,6 +95,17 @@ void AFracturedFrontierCharacter::UnPossessed()
 	Super::UnPossessed();
 }
 
+void AFracturedFrontierCharacter::SetTraversalScale(float Scale)
+{
+	const float Next = FMath::Clamp(Scale, 0.1f, 1.f);
+	if (Next != TraversalScale)
+	{
+		// Retain the unscaled walk speed even when sprint starts or ends on the ridge.
+		GetCharacterMovement()->MaxWalkSpeed *= Next / TraversalScale;
+		TraversalScale = Next;
+	}
+}
+
 void AFracturedFrontierCharacter::StartSprint()
 {
 	if (WalkSpeedBeforeSprint.IsSet())
@@ -103,15 +114,15 @@ void AFracturedFrontierCharacter::StartSprint()
 	}
 
 	UCharacterMovementComponent* Movement = GetCharacterMovement();
-	WalkSpeedBeforeSprint = Movement->MaxWalkSpeed;
-	Movement->MaxWalkSpeed = FMath::Max(Movement->MaxWalkSpeed, SprintSpeed);
+	WalkSpeedBeforeSprint = Movement->MaxWalkSpeed / TraversalScale;
+	Movement->MaxWalkSpeed = FMath::Max(Movement->MaxWalkSpeed, SprintSpeed * TraversalScale);
 }
 
 void AFracturedFrontierCharacter::StopSprint()
 {
 	if (WalkSpeedBeforeSprint.IsSet())
 	{
-		GetCharacterMovement()->MaxWalkSpeed = WalkSpeedBeforeSprint.GetValue();
+		GetCharacterMovement()->MaxWalkSpeed = WalkSpeedBeforeSprint.GetValue() * TraversalScale;
 		WalkSpeedBeforeSprint.Reset();
 	}
 }

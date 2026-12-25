@@ -25,6 +25,7 @@ struct FRACTUREDFRONTIER_API FFFHomestead
     int32 Life = 1;
     double ClockSeconds = 60.0;
     bool bFieldActive = false;
+    bool bValley = false;
     FVector Position = FVector(-3100, 0, 100);
     FGuid PieceIds[PieceCount] = {};
     FVector Locations[PieceCount] = {};
@@ -33,7 +34,7 @@ struct FRACTUREDFRONTIER_API FFFHomestead
 
     static double GetRadius(EFFPiece Piece);
     static EFFItem GetCost(EFFPiece Piece);
-    static bool InWorld(FVector Location);
+    static bool InWorld(FVector Location, bool bValley = false);
     bool Has(EFFPiece Piece) const;
     FVector GetLocation(EFFPiece Piece) const;
     int32 GetStored(EFFItem Item) const;

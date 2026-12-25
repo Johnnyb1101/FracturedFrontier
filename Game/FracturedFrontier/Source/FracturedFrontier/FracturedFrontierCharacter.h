@@ -73,6 +73,9 @@ public:
 	/** Constructor */
 	AFracturedFrontierCharacter();
 
+	// Temporary terrain effects apply to both walking and sprinting.
+	void SetTraversalScale(float Scale);
+
 	EFFInteractionResult TryInteract();
 	EFFInteractionResult FindInteractionTarget(AActor*& TargetActor) const;
 	float GetInteractionRange() const { return InteractionRange; }
@@ -130,6 +133,7 @@ private:
 	static bool IsWithinInteractionRange(const FVector& PawnLocation, const FVector& ImpactPoint, float Reach);
 
 	TOptional<float> WalkSpeedBeforeSprint;
+	float TraversalScale = 1.f;
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FFFInteractionAimTest;
