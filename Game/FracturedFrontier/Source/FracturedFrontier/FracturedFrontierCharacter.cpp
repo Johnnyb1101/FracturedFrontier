@@ -11,6 +11,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
@@ -62,7 +63,7 @@ void AFracturedFrontierCharacter::SetupPlayerInputComponent(UInputComponent* Pla
 	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent)) {
 
 		// Jumping
-		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &AFracturedFrontierCharacter::DoJumpStart);
 		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
 
 		// Moving
@@ -74,6 +75,7 @@ void AFracturedFrontierCharacter::SetupPlayerInputComponent(UInputComponent* Pla
 
 		if (SprintAction)
 		{
+			OnCharacterMovementUpdated.AddUniqueDynamic(this, &ThisClass::UpdateSprint);
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Started, this, &AFracturedFrontierCharacter::StartSprint);
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Completed, this, &AFracturedFrontierCharacter::StopSprint);
 			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Canceled, this, &AFracturedFrontierCharacter::StopSprint);
@@ -109,7 +111,9 @@ bool AFracturedFrontierCharacter::CanJumpInternal_Implementation() const
 
 void AFracturedFrontierCharacter::StartSprint()
 {
-	if (WalkSpeedBeforeSprint.IsSet() || IsRolling())
+	const auto* Combat = FindComponentByClass<UFFCombatComponent>();
+	bSprintHeld = !Combat || Combat->GetStamina() > 0.f;
+	if (!bSprintHeld || WalkSpeedBeforeSprint.IsSet() || (Combat && Combat->IsDodging()))
 	{
 		return;
 	}
@@ -119,8 +123,26 @@ void AFracturedFrontierCharacter::StartSprint()
 	Movement->MaxWalkSpeed = FMath::Max(Movement->MaxWalkSpeed, SprintSpeed);
 }
 
+void AFracturedFrontierCharacter::UpdateSprint(float DeltaSeconds, FVector OldLocation, FVector OldVelocity)
+{
+	const auto* Movement = GetCharacterMovement();
+	// Count horizontal travel, including a running jump. Holding Shift in place is free.
+	if (!WalkSpeedBeforeSprint.IsSet() || (!Movement->IsMovingOnGround() && !Movement->IsFalling())
+		|| Movement->GetCurrentAcceleration().IsNearlyZero()
+		|| FVector::DistSquared2D(GetActorLocation(), OldLocation) <= UE_SMALL_NUMBER)
+	{
+		return;
+	}
+	if (auto* Combat = FindComponentByClass<UFFCombatComponent>())
+	{
+		// Exhaustion restores normal speed until the player presses sprint again.
+		if (!Combat->DrainSprintStamina(DeltaSeconds)) { StopSprint(); }
+	}
+}
+
 void AFracturedFrontierCharacter::StopSprint()
 {
+	bSprintHeld = false;
 	if (WalkSpeedBeforeSprint.IsSet())
 	{
 		GetCharacterMovement()->MaxWalkSpeed = WalkSpeedBeforeSprint.GetValue();
@@ -220,8 +242,11 @@ void AFracturedFrontierCharacter::Look(const FInputActionValue& Value)
 
 void AFracturedFrontierCharacter::DoMove(float Right, float Forward)
 {
-	if (GetController() != nullptr && !IsRolling())
+	const auto* Combat = FindComponentByClass<UFFCombatComponent>();
+	if (GetController() != nullptr && !IsMoveInputIgnored() && (!Combat || !Combat->IsDodging()))
 	{
+		if (bSprintHeld && !WalkSpeedBeforeSprint.IsSet()) { StartSprint(); }
+
 		// find out which way is forward
 		const FRotator Rotation = GetController()->GetControlRotation();
 		const FRotator YawRotation(0, Rotation.Yaw, 0);
@@ -231,6 +256,14 @@ void AFracturedFrontierCharacter::DoMove(float Right, float Forward)
 
 		// get right vector
 		const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+		// Carry travel speed into the first recovery step only if movement is still held.
+		auto* Movement = GetCharacterMovement();
+		if (Combat && Combat->GetRollExitSpeed() > 0.f && Movement->IsMovingOnGround())
+		{
+			const FVector Input = ForwardDirection * Forward + RightDirection * Right;
+			Movement->Velocity = Input.GetClampedToMaxSize(1.) * FMath::Min(Combat->GetRollExitSpeed(), Movement->MaxWalkSpeed);
+		}
 
 		// add movement
 		AddMovementInput(ForwardDirection, Forward);
@@ -250,8 +283,14 @@ void AFracturedFrontierCharacter::DoLook(float Yaw, float Pitch)
 
 void AFracturedFrontierCharacter::DoJumpStart()
 {
-	// signal the character to jump
-	Jump();
+	// Route one press to exactly one action, including when the roll is refused.
+	const auto* PC = Cast<APlayerController>(GetController());
+	if (OnDodgeRequested.IsBound() && PC && PC->IsInputKeyDown(EKeys::RightMouseButton))
+	{
+		OnDodgeRequested.Execute();
+		return;
+	}
+	if (!IsRolling()) { Jump(); }
 }
 
 void AFracturedFrontierCharacter::DoJumpEnd()

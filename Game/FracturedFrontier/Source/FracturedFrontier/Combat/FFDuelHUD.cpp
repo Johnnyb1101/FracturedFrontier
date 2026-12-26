@@ -109,7 +109,7 @@ void UFFDuelHUD::Refresh(EFFDuelState Round, const UFFCombatComponent& Player, c
     }
     Label(Banner, Title);
     Label(Prompt, Feedback.IsEmpty() ? Action : Feedback);
-    Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      C   Roll      WASD   Move")
+    Label(Hint, bFighting ? TEXT("LMB   Light      Q   Heavy      RMB   Guard / parry      RMB + Space   Roll      WASD   Move")
         : bHome ? TEXT("E   Use     H   Build     M   Routes     I   Pack     F   Duel     P   Skills     K / L   Save / load")
         : bWorkshop ? TEXT("E   Interact      I   Pack      F   Duel / respawn      P   Skills      K   Save      L   Load")
         : TEXT("E   Duel / respawn      P   Skills      K   Save      L   Load"));

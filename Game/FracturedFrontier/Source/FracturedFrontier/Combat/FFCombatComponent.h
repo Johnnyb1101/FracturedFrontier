@@ -43,16 +43,19 @@ public:
     bool StartGuard();
     void StopGuard();
     bool TryDodge(FVector WorldDirection);
+    bool DrainSprintStamina(float Seconds);
     void Interrupt(float Seconds);
 
     float GetHealth() const { return Health; }
     float GetMaxHealth() const { return MaxHealth; }
-    float GetStamina() const { return Stamina; }
+    float GetStamina() const { return static_cast<float>(Stamina); }
     float GetMaxStamina() const { return MaxStamina; }
     float GetReach() const { return bEnemy ? 155.f : 160.f; }
     float GetAttackCost(bool bHeavy) const;
     EFFCombatPhase GetPhase() const { return Phase; }
     float GetPhaseProgress() const;
+    float GetRecoveryRemaining() const;
+    bool IsIdleAfterRecovery() const { return IsIdle() && bRecovered; }
     bool IsAlive() const { return Phase != EFFCombatPhase::Dead; }
     bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
     bool IsAttacking() const { return bSwordAction; }
@@ -60,7 +63,9 @@ public:
     bool IsGuarding() const { return Phase == EFFCombatPhase::Guard; }
     bool IsDodging() const { return Phase == EFFCombatPhase::Dodge; }
     bool IsRollCommitted() const { return IsDodging() || (Phase == EFFCombatPhase::Recovery && !bSwordAction); }
+    bool AllowsMovement() const { return IsIdle() || IsGuarding() || (IsRollCommitted() && !IsDodging()); }
     FVector GetDodgeDirection() const { return IsRollCommitted() ? DodgeDirection : FVector::ZeroVector; }
+    float GetRollExitSpeed() const;
     bool IsInvulnerable() const;
     bool IsParrying() const;
     void GetBladeEndpoints(FVector& Base, FVector& Tip) const;
@@ -76,7 +81,7 @@ private:
     const FFFSwordStrike& Strike(bool bHeavy) const;
     FVector BladeDirection(const FVector& Forward, float Alpha) const;
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
-    bool CanStart(float Cost) const;
+    bool CanStart(float Cost, bool bAllowGuard = false) const;
     void Spend(float Cost);
     void AdvanceClocks(float Seconds);
     void MoveRoll(float Seconds);
@@ -87,7 +92,8 @@ private:
 
     float Health = 100.f;
     float MaxHealth = 100.f;
-    float Stamina = 100.f;
+    // Small per-frame sprint costs must accumulate accurately even at high frame rates.
+    double Stamina = 100.;
     float MaxStamina = 100.f;
     float BonusDamage = 0.f;
     float StaminaRegenerationMultiplier = 1.f;
@@ -102,11 +108,13 @@ private:
     EFFCombatPhase Phase = EFFCombatPhase::Idle;
     float PhaseTime = 0.f;
     float PhaseDuration = 0.f;
+    bool bRecovered = false;
     bool bSwordAction = false;
     bool bHeavyAttack = false;
     FVector SwingForward = FVector::ForwardVector;
     FVector PreviousOrigin = FVector::ZeroVector;
     FVector DodgeDirection = FVector::ZeroVector;
+    bool bEndedRollTravel = false;
     double DodgeTickTime = -1.;
     float DodgeAgeAtFrameStart = 0.f;
     TSet<TWeakObjectPtr<AActor>> StruckActors;

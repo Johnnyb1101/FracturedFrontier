@@ -42,6 +42,7 @@ private:
     friend class FFFNightPlayTest;
     friend class FFFRollPlayTest;
     friend class FFFMinePlayTest;
+    friend class FFFRegionFollowUpPlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
 #endif
@@ -137,6 +138,7 @@ private:
     bool Save(bool bRecovery);
     void Checkpoint(const FString& Message);
     void CombatKey(FKey Key);
+    void RequestRoll();
     void ReleaseGuard();
     bool CanChallenge() const;
     bool AtBell() const;

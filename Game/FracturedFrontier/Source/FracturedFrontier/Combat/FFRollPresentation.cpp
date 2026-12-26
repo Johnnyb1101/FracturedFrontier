@@ -31,7 +31,8 @@ UFFRollPresentation* UFFRollPresentation::Create(UFFCombatComponent& PlayerComba
 void UFFRollPresentation::TickComponent(float DeltaSeconds, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
     Super::TickComponent(DeltaSeconds, TickType, TickFunction);
-    if (!IsValid(Combat) || !Combat->IsRollCommitted() || !IsValid(Mesh))
+    if (!IsValid(Combat) || !Combat->IsRollCommitted() || !IsValid(Mesh)
+        || (!Combat->IsDodging() && GetOwner()->GetVelocity().SizeSquared2D() > 1.))
     {
         StopRoll();
         return;

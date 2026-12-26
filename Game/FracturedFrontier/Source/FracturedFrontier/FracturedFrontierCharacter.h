@@ -17,6 +17,7 @@ struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 DECLARE_MULTICAST_DELEGATE_OneParam(FFFOnInteractionResult, EFFInteractionResult);
+DECLARE_DELEGATE(FFFOnDodgeRequested);
 
 /**
  *  A simple player-controllable third person character
@@ -78,6 +79,7 @@ public:
 	float GetInteractionRange() const { return InteractionRange; }
 
 	FFFOnInteractionResult OnInteractionResult;
+	FFFOnDodgeRequested OnDodgeRequested;
 
 protected:
 
@@ -125,12 +127,15 @@ private:
 	bool IsRolling() const;
 	void StartSprint();
 	void StopSprint();
+	UFUNCTION()
+	void UpdateSprint(float DeltaSeconds, FVector OldLocation, FVector OldVelocity);
 	void Interact();
 
 	static FVector GetInteractionAimEnd(const FVector& CameraLocation, const FVector& AimDirection,
 		const FVector& PawnLocation, float Reach);
 	static bool IsWithinInteractionRange(const FVector& PawnLocation, const FVector& ImpactPoint, float Reach);
 
+	bool bSprintHeld = false;
 	TOptional<float> WalkSpeedBeforeSprint;
 
 #if WITH_DEV_AUTOMATION_TESTS

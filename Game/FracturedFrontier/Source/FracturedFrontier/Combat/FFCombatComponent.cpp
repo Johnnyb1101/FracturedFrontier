@@ -27,6 +27,7 @@ namespace
     constexpr float GuardCost = 5.f;
     constexpr float ParryWindow = .20f;
     constexpr float DodgeCost = 28.f;
+    constexpr double SprintCostPerSecond = 2.;
     constexpr float DodgeDuration = .40f;
     constexpr float DodgeDistance = 180.f;
     constexpr float DodgeRecovery = .20f;
@@ -104,7 +105,7 @@ void UFFCombatComponent::SetBonuses(float DamageBonus, float MaxStaminaBonus, fl
     MaxStamina = 100.f + FMath::Max(0.f, MaxStaminaBonus);
     MaxHealth = 100.f + FMath::Max(0.f, MaxHealthBonus);
     StaminaRegenerationMultiplier = FMath::Max(0.f, StaminaRegenMultiplier);
-    Stamina = FMath::Min(Stamina, MaxStamina);
+    Stamina = FMath::Min<double>(Stamina, MaxStamina);
     Health = FMath::Min(Health, MaxHealth);
 }
 
@@ -133,6 +134,8 @@ void UFFCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UFFCombatComponent::EnterPhase(EFFCombatPhase Next, float Duration)
 {
+    bEndedRollTravel = false;
+    bRecovered = false;
     Phase = Next;
     PhaseTime = 0.f;
     PhaseDuration = Duration;
@@ -153,18 +156,34 @@ float UFFCombatComponent::GetPhaseProgress() const
     return Duration > 0.f ? FMath::Clamp(PhaseTime / Duration, 0.f, 1.f) : 0.f;
 }
 
-bool UFFCombatComponent::CanStart(float Cost) const
+float UFFCombatComponent::GetRecoveryRemaining() const
+{
+    return Phase == EFFCombatPhase::Recovery ? FMath::Max(0.f, PhaseDuration - PhaseTime) : 0.f;
+}
+
+bool UFFCombatComponent::CanStart(float Cost, bool bAllowGuard) const
 {
     const ACharacter* Character = Cast<ACharacter>(GetOwner());
-    return IsIdle() && Stamina >= Cost && IsValid(Character) && Character->HasAuthority()
+    return (IsIdle() || (bAllowGuard && IsGuarding())) && Stamina >= Cost
+        && IsValid(Character) && Character->HasAuthority()
         && !Character->GetCharacterMovement()->IsFalling();
 }
 
 void UFFCombatComponent::Spend(float Cost)
 {
-    Stamina = FMath::Max(0.f, Stamina - Cost);
+    Stamina = FMath::Max(0., Stamina - Cost);
     StaminaDelay = .65f;
     HealthDelay = 7.f;
+}
+
+bool UFFCombatComponent::DrainSprintStamina(float Seconds)
+{
+    if (Seconds > 0.f && GetOwner()->HasAuthority() && AllowsMovement())
+    {
+        Stamina = FMath::Max(0., Stamina - SprintCostPerSecond * Seconds);
+        StaminaDelay = .65f;
+    }
+    return Stamina > 0.;
 }
 
 bool UFFCombatComponent::TryAttack(bool bHeavy)
@@ -213,7 +232,9 @@ bool UFFCombatComponent::IsParrying() const
 
 bool UFFCombatComponent::TryDodge(FVector WorldDirection)
 {
-    if (!CanStart(DodgeCost) || WorldDirection.ContainsNaN())
+    // Guard already paid its opening cost. Keep guard intact if the roll fails.
+    const float Cost = IsGuarding() ? DodgeCost - GuardCost : DodgeCost;
+    if (!CanStart(Cost, true) || WorldDirection.ContainsNaN())
     {
         return false;
     }
@@ -222,7 +243,7 @@ bool UFFCombatComponent::TryDodge(FVector WorldDirection)
     {
         return false;
     }
-    Spend(DodgeCost);
+    Spend(Cost);
     DodgeTickTime = -1.;
     DodgeDirection = WorldDirection.GetSafeNormal2D();
     if (DodgeDirection.IsNearlyZero())
@@ -234,6 +255,11 @@ bool UFFCombatComponent::TryDodge(FVector WorldDirection)
     Character->GetCharacterMovement()->StopMovementImmediately();
     EnterPhase(EFFCombatPhase::Dodge, DodgeDuration);
     return true;
+}
+
+float UFFCombatComponent::GetRollExitSpeed() const
+{
+    return bEndedRollTravel ? DodgeDistance / DodgeDuration : 0.f;
 }
 
 void UFFCombatComponent::MoveRoll(float Seconds)
@@ -279,7 +305,7 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
     if (IsIdle())
     {
         const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
-        Stamina = FMath::Min(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
+        Stamina = FMath::Min<double>(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
         const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
         if (!bBellbreaker)
         {
@@ -294,6 +320,7 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
 void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, TickFunction);
+    bEndedRollTravel = false;
     if (IsDodging())
     {
         DodgeTickTime = GetWorld()->GetTimeSeconds();
@@ -334,6 +361,12 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
                 break;
             case EFFCombatPhase::Dodge:
                 EnterPhase(EFFCombatPhase::Recovery, DodgeRecovery);
+                bEndedRollTravel = true;
+                break;
+            case EFFCombatPhase::Recovery:
+                EnterPhase(EFFCombatPhase::Idle);
+                // A reset or a short stagger can also return to idle between two input updates.
+                bRecovered = true;
                 break;
             default:
                 EnterPhase(EFFCombatPhase::Idle);

@@ -37,6 +37,7 @@ public:
     int32 HazardParity() const { return IsSecondPhase() ? Shock.Parity() : INDEX_NONE; }
     float HazardProgress() const { return IsSecondPhase() ? Shock.Progress() : 0.f; }
     void Strike(bool bHeavy);
+    void CancelFollowUpForDefense();
     void Guard(bool bHeld);
     bool Dodge();
     bool IsRolling() const;
@@ -54,6 +55,10 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFCombatFollowUpTest;
+#endif
+    void UpdateFollowUp(float DeltaSeconds);
     bool StartFight(bool bNight, bool bBoss);
     bool CanControlFight() const;
     void UpdateOpponent(float DeltaSeconds);
@@ -81,6 +86,9 @@ private:
     TWeakObjectPtr<AFracturedFrontierCharacter> Player;
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<ACharacter> Enemy;
+    enum class EFollowUp : uint8 { None, Light, Heavy };
+    EFollowUp FollowUp = EFollowUp::None;
+    uint64 DefenseFrame = MAX_uint64;
     EFFMineOutcome PendingOutcome = EFFMineOutcome::None;
     ECollisionResponse SavedCameraResponse = ECR_Ignore;
     bool bFighting = false;
