@@ -8,6 +8,7 @@
 #include "EnhancedInputComponent.h"
 #include "Engine/World.h"
 #include "FracturedFrontier.h"
+#include "FracturedFrontierCharacter.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -59,10 +60,11 @@ void AFFDuelArena::BeginPlay()
 {
     Super::BeginPlay();
     PC = GetWorld()->GetFirstPlayerController();
-    Player = PC.IsValid() ? PC->GetCharacter() : nullptr;
+    auto* Hero = PC.IsValid() ? Cast<AFracturedFrontierCharacter>(PC->GetCharacter()) : nullptr;
+    Player = Hero;
     State = PC.IsValid() ? PC->GetPlayerState<AFFPlayerState>() : nullptr;
     if (!ensure(Player.IsValid() && State.IsValid() && OpponentClass && HUDClass
-        && ChallengeAction && LightStrikeAction && HeavyStrikeAction && GuardAction && DodgeAction))
+        && ChallengeAction && LightStrikeAction && HeavyStrikeAction && GuardAction))
     {
         SetActorTickEnabled(false);
         return;
@@ -100,7 +102,7 @@ void AFFDuelArena::BeginPlay()
     Input->BindAction(GuardAction, ETriggerEvent::Started, this, &ThisClass::Guard);
     Input->BindAction(GuardAction, ETriggerEvent::Completed, this, &ThisClass::ReleaseGuard);
     Input->BindAction(GuardAction, ETriggerEvent::Canceled, this, &ThisClass::ReleaseGuard);
-    Input->BindAction(DodgeAction, ETriggerEvent::Started, this, &ThisClass::Dodge);
+    Hero->OnDodgeRequested.BindUObject(this, &ThisClass::Dodge);
 
     for (const FKey& Key : {EKeys::P, EKeys::K, EKeys::L})
     {
@@ -135,6 +137,10 @@ void AFFDuelArena::BeginPlay()
 
 void AFFDuelArena::EndPlay(const EEndPlayReason::Type Reason)
 {
+    if (auto* Hero = Cast<AFracturedFrontierCharacter>(Player.Get()))
+    {
+        Hero->OnDodgeRequested.Unbind();
+    }
     if (PlayerCombat)
     {
         PlayerCombat->OnCombatResult.RemoveAll(this);
@@ -336,7 +342,7 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         bRollRequested = false;
         if (CanFight() && !PlayerCombat->TryDodge(Player->GetPendingMovementInputVector()))
         {
-            Notify(TEXT("Roll unavailable. Release guard or recover."));
+            Notify(TEXT("Roll unavailable. Recover and check stamina."));
         }
     }
     if (CanFight())
@@ -348,7 +354,7 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         }
     }
     Player->GetCharacterMovement()->bOrientRotationToMovement = Round != EFFDuelState::Fighting;
-    if (!PlayerCombat->IsIdle() && !PlayerCombat->IsGuarding())
+    if (!PlayerCombat->AllowsMovement())
     {
         Player->ConsumeMovementInputVector();
         Player->StopJumping();

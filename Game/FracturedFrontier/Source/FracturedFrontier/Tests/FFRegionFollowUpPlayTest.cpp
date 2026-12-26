@@ -156,14 +156,16 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
         {TEXT("Late light during roll recovery"), {}, EKeys::LeftMouseButton, true},
         {TEXT("Later light replaces heavy"), EKeys::LeftMouseButton, EKeys::LeftMouseButton},
         {TEXT("Guard clears heavy"), EKeys::RightMouseButton, {}},
-        {TEXT("Roll press clears heavy"), EKeys::C, {}},
-        {TEXT("Second C clears light without repeating roll"), EKeys::C, {}, true},
+        {TEXT("C leaves queued heavy intact"), EKeys::C, EKeys::Q},
+        {TEXT("RMB and Space clear heavy during attack recovery"), EKeys::SpaceBar, {}},
+        {TEXT("Guard clears light during roll recovery"), EKeys::RightMouseButton, {}, true},
+        {TEXT("RMB and Space clear light without repeating roll"), EKeys::SpaceBar, {}, true},
         {TEXT("Retreat during roll recovery clears heavy"), {}, {}, true, false, true},
     };
     for (const FScenario& Scenario : Scenarios)
     {
         Challenge();
-        const FKey OpeningKey = Scenario.bRoll ? EKeys::C : EKeys::LeftMouseButton;
+        const FKey OpeningKey = Scenario.bRoll ? EKeys::SpaceBar : EKeys::LeftMouseButton;
         const FKey FollowUpKey = Scenario.bRoll && !Scenario.bRetreat ? EKeys::LeftMouseButton : EKeys::Q;
         Wait(Scenario.Name + TEXT(" position"), [PositionPlayer](AFFRegionSession& Session, auto&)
         {
@@ -171,17 +173,31 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
             PositionPlayer(Session, FVector(Warden.X - 138., Warden.Y, 96.));
             return true;
         });
-        Wait(Scenario.Name + TEXT(" open"), [Run, Scenario, OpeningKey, SendKey](
-            AFFRegionSession& Session, UFFCombatComponent& Combat)
+        Wait(Scenario.Name + TEXT(" open"), [Run, Scenario, OpeningKey, SendKey, GuardAt = -1.](
+            AFFRegionSession& Session, UFFCombatComponent& Combat) mutable
         {
-            if (!Combat.IsIdle() || !Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
-            Run->Hits = 0;
-            Run->OpeningDurability = Session.State->GetInventory().GetDurability();
-            Run->OpeningStamina = Combat.GetStamina() - (Scenario.bRoll ? 28.f : Combat.GetAttackCost(false));
-            Run->OpeningAt = Session.GetWorld()->GetTimeSeconds();
-            Run->IdleAt = -1.;
-            Run->bFollowUpStarted = false;
-            if (Scenario.bRoll) { SendKey(Session, EKeys::W, IE_Pressed); }
+            const double Now = Session.GetWorld()->GetTimeSeconds();
+            if (GuardAt < 0.)
+            {
+                if (!Combat.IsIdle() || !Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
+                Run->Hits = 0;
+                Run->OpeningDurability = Session.State->GetInventory().GetDurability();
+                Run->OpeningStamina = Combat.GetStamina() - (Scenario.bRoll ? 28.f : Combat.GetAttackCost(false));
+                Run->IdleAt = -1.;
+                Run->bFollowUpStarted = false;
+                if (Scenario.bRoll)
+                {
+                    GuardAt = Now;
+                    SendKey(Session, EKeys::RightMouseButton, IE_Pressed);
+                    return false;
+                }
+            }
+            if (Scenario.bRoll)
+            {
+                if (Now <= GuardAt) { return false; }
+                SendKey(Session, EKeys::W, IE_Pressed);
+            }
+            Run->OpeningAt = Now;
             SendKey(Session, OpeningKey, IE_Pressed);
             return true;
         });
@@ -190,10 +206,27 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
         {
             if (Scenario.bRoll ? !Combat.IsDodging() : !Combat.IsAttacking()) { return false; }
             TestEqual(Scenario.Name + TEXT(" spends the opening cost once"), Combat.GetStamina(), Run->OpeningStamina);
-            if (Scenario.bRoll) { SendKey(Session, EKeys::W, IE_Released); }
+            if (Scenario.bRoll)
+            {
+                SendKey(Session, EKeys::W, IE_Released);
+                if (Scenario.LaterKey != EKeys::SpaceBar)
+                {
+                    SendKey(Session, EKeys::RightMouseButton, IE_Released);
+                }
+            }
             SendKey(Session, OpeningKey, IE_Released);
             return true;
         });
+        if (!Scenario.bRoll && Scenario.LaterKey == EKeys::SpaceBar)
+        {
+            Wait(Scenario.Name + TEXT(" hold RMB before queueing the attack"), [SendKey](
+                AFFRegionSession& Session, UFFCombatComponent& Combat)
+            {
+                if (Combat.GetRecoveryRemaining() <= .095f) { return false; }
+                SendKey(Session, EKeys::RightMouseButton, IE_Pressed);
+                return true;
+            });
+        }
         Wait(Scenario.Name + TEXT(" press the follow-up"), [this, Run, Scenario, FollowUpKey, SendKey](
             AFFRegionSession& Session, UFFCombatComponent& Combat)
         {
@@ -239,6 +272,12 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
             AFFRegionSession& Session, UFFCombatComponent& Combat)
         {
             const double Now = Session.GetWorld()->GetTimeSeconds();
+            if (Scenario.LaterKey == EKeys::SpaceBar)
+            {
+                TestTrue(Scenario.Name + TEXT(" keeps the pawn grounded"),
+                    Session.Player->GetCharacterMovement()->IsMovingOnGround());
+                TestFalse(Scenario.Name + TEXT(" starts no roll during recovery"), Combat.IsDodging());
+            }
             if (!Run->bFollowUpStarted && Combat.GetRecoveryRemaining() > 0.f)
             {
                 TestEqual(Scenario.Name + TEXT(" keeps the opening recovery committed"),
@@ -289,6 +328,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
             }
             SendKey(Session, FollowUpKey, IE_Released);
             if (Scenario.LaterKey.IsValid()) { SendKey(Session, Scenario.LaterKey, IE_Released); }
+            if (Scenario.LaterKey == EKeys::SpaceBar) { SendKey(Session, EKeys::RightMouseButton, IE_Released); }
             return true;
         });
     }
@@ -308,7 +348,8 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
     {
         if (Run->Session.IsValid() && Run->Session->PC.IsValid())
         {
-            for (const FKey& Key : {EKeys::F, EKeys::W, EKeys::C, EKeys::Q, EKeys::LeftMouseButton, EKeys::RightMouseButton})
+            for (const FKey& Key : {EKeys::F, EKeys::W, EKeys::C, EKeys::Q, EKeys::SpaceBar,
+                EKeys::LeftMouseButton, EKeys::RightMouseButton})
             {
                 SendKey(*Run->Session.Get(), Key, IE_Released);
             }

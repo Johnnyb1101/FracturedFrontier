@@ -17,16 +17,17 @@ bool AFFRegionSession::CanChallenge() const
     return !Camp->Home.bMineCleared && FMath::IsWithinInclusive(P.X, 4750., 5350.) && FMath::Abs(P.Y) < 650.;
 }
 
+void AFFRegionSession::RequestRoll()
+{
+    if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()) { return; }
+    // A second press during recovery cancels a swing but cannot queue another roll.
+    Mine->CancelFollowUpForDefense();
+    bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
+}
+
 void AFFRegionSession::CombatKey(FKey Key)
 {
     if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()) { return; }
-    if (Key == EKeys::C)
-    {
-        // A second C during roll recovery cancels a swing but cannot queue another roll.
-        Mine->CancelFollowUpForDefense();
-        bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
-        return;
-    }
     if (!Mine->IsFighting()) { return; }
     if (Key == EKeys::RightMouseButton) { Mine->Guard(true); }
     else { Mine->Strike(Key == EKeys::Q); }
@@ -290,7 +291,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
         View.Conditions = Mine->Cue();
         View.Hint.Reset();
         View.Title = Mine->IsNightFight() ? TEXT("WARDEN   /   Night") : TEXT("WARDEN   /   Day");
-        View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ C ]                 Dodge roll");
+        View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ RMB + Space ]  Roll");
         View.Detail = TEXT("Block just before the hit to parry. Strike while the Warden recovers.");
         View.Footer = TEXT("Leave the chamber to retreat");
         return;

@@ -121,11 +121,12 @@ void AFFRegionSession::BeginPlay()
     {
         InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey);
     }
-    for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::C, EKeys::Q})
+    for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::Q})
     {
         InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::CombatKey);
     }
     InputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &ThisClass::ReleaseGuard);
+    Player->OnDodgeRequested.BindUObject(this, &ThisClass::RequestRoll);
     bReady = true;
     Refresh();
     LogState(TEXT("Started"));
@@ -134,6 +135,7 @@ void AFFRegionSession::BeginPlay()
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
     bReady = false;
+    if (Player.IsValid()) { Player->OnDodgeRequested.Unbind(); }
     BossView->StopScene();
     if (Tablet.IsValid()) { Tablet->OnUse.Unbind(); }
     for (AFFWorkshopSite* Site : Sites)
@@ -182,7 +184,7 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     const bool bHadVigor = VigorSeconds > 0.f;
     UpdateTime(DeltaSeconds);
     RefreshTime -= DeltaSeconds;
-    // Resolve C after this input frame's movement bindings, before either combatant ticks.
+    // Resolve the roll after this input frame's movement bindings, before either combatant ticks.
     if (bRollRequested)
     {
         bRollRequested = false;
@@ -191,7 +193,7 @@ void AFFRegionSession::Tick(float DeltaSeconds)
         {
             if (!Mine->Dodge())
             {
-                Notify(TEXT("Cannot roll   /   Release guard, recover and check stamina"));
+                Notify(TEXT("Cannot roll   /   Recover and check stamina"));
             }
             RefreshTime = 0.f;
         }
@@ -644,9 +646,9 @@ void AFFRegionSession::DescribeRoute(FFFRegionView& View) const
     const FVector Delta = Destination - P;
     const double Angle = FRotator::NormalizeAxis(Delta.Rotation().Yaw - PC->GetControlRotation().Yaw);
     const TCHAR* Heading = FMath::Abs(Angle) < 18. ? TEXT("Ahead") : FMath::Abs(Angle) > 140.
-        ? TEXT("Behind you") : Angle < 0. ? TEXT("Left") : TEXT("Right");
+        ? TEXT("Behind") : Angle < 0. ? TEXT("Left") : TEXT("Right");
     View.Bearing = Delta.Size2D() < 290. ? TEXT("Nearby")
-        : FString::Printf(TEXT("%s    /    %d m"), Heading, FMath::RoundToInt32(Delta.Size2D() / 100.));
+        : FString::Printf(TEXT("%s %dm"), Heading, FMath::RoundToInt32(Delta.Size2D() / 100.));
     if (P.X > 1100. && !Items.IsClaimed(MoonHerbId))
     {
         View.Conditions = IsNight() ? TEXT("Moon herbs bloom by the covered path") : TEXT("Moon herbs bloom at night");
@@ -754,7 +756,7 @@ void AFFRegionSession::Refresh()
     DescribeBoss(View);
     if (View.Title.IsEmpty() && !Mine->IsFighting())
     {
-        View.Bearing += FString::Printf(TEXT("     /     [ C ]  Roll     Stamina  %d"), FMath::FloorToInt(Mine->Stamina()));
+        View.Bearing += FString::Printf(TEXT("   ·   RMB+Space Roll   ·   Stamina %d"), FMath::FloorToInt(Mine->Stamina()));
     }
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     Sword->SetVisibility(State->GetInventory().IsEquipped() && !Mine->IsBusy());

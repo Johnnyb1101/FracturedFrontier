@@ -31,8 +31,10 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         FVector Start = FVector::ZeroVector;
         FRotator View = FRotator::ZeroRotator;
+        FVector RecoveryStart = FVector::ZeroVector;
         float StaminaBefore = 0.f;
         float WalkSpeed = 0.f;
+        double SprintStart = 0.;
         bool bFailed = false;
     };
     const auto Run = MakeShared<FRun>();
@@ -73,17 +75,31 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Event == IE_Pressed ? 1.f : 0.f));
     };
-    auto Tap = [this, Wait, SendKey](FKey Key)
+    auto Key = [this, Wait, SendKey](FKey Button, EInputEvent Event)
     {
-        for (const EInputEvent Event : {IE_Pressed, IE_Released})
+        Wait(Button.ToString(), [Button, Event, SendKey](AFFRegionSession& Session, auto&)
         {
-            Wait(Key.ToString(), [Key, Event, SendKey](AFFRegionSession& Session, auto&)
-            {
-                SendKey(Session, Key, Event);
-                return true;
-            });
-            AddCommand(new FWaitLatentCommand(.04f));
-        }
+            SendKey(Session, Button, Event);
+            return true;
+        });
+        AddCommand(new FWaitLatentCommand(.04f));
+    };
+    auto Tap = [Key](FKey Button)
+    {
+        Key(Button, IE_Pressed);
+        Key(Button, IE_Released);
+    };
+    auto TapRoll = [Key, Tap, Wait, Run]()
+    {
+        Key(EKeys::RightMouseButton, IE_Pressed);
+        // In exploration stamina may regenerate while holding the modifier.
+        Wait(TEXT("sample stamina before the roll press"), [Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (!Session.Mine->IsFighting()) { Run->StaminaBefore = Combat.GetStamina(); }
+            return true;
+        });
+        Tap(EKeys::SpaceBar);
+        Key(EKeys::RightMouseButton, IE_Released);
     };
     auto Stand = [Wait, Run](FVector Point, FRotator View)
     {
@@ -117,6 +133,29 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     const FRotator MeadowView(-10., 90., 0.);
     const FVector Diagonal = FVector(-1., 1., 0.).GetSafeNormal();
     Stand(Meadow, MeadowView);
+    Tap(EKeys::C);
+    Wait(TEXT("verify C alone has no effect"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        TestTrue(TEXT("C leaves exploration combat idle"), Combat.IsIdle());
+        TestEqual(TEXT("C spends no stamina"), Combat.GetStamina(), Run->StaminaBefore);
+        TestTrue(TEXT("C leaves the pawn in place"), Session.Player->GetActorLocation().Equals(Run->Start, 2.));
+        return true;
+    });
+    Key(EKeys::SpaceBar, IE_Pressed);
+    Wait(TEXT("jump with Space alone"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        if (!Session.Player->GetCharacterMovement()->IsFalling()) { return false; }
+        TestTrue(TEXT("Space alone raises the pawn"), Session.Player->GetActorLocation().Z > Run->Start.Z);
+        TestTrue(TEXT("Jumping leaves exploration combat idle"), Combat.IsIdle());
+        TestEqual(TEXT("A jump spends no stamina"), Combat.GetStamina(), Run->StaminaBefore);
+        return true;
+    });
+    Key(EKeys::SpaceBar, IE_Released);
+    Wait(TEXT("land after jumping"), [](AFFRegionSession& Session, auto&)
+    {
+        return Session.Player->GetCharacterMovement()->IsMovingOnGround();
+    });
+    Stand(Meadow, MeadowView);
     const auto HasRollAnimation = [](AFFRegionSession& Session)
     {
         const auto* Animation = Session.Player->GetMesh()->GetAnimInstance();
@@ -124,11 +163,12 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         const auto* Clip = Montage ? Montage->GetFirstAnimReference() : nullptr;
         return Clip && Clip->GetFName() == TEXT("AS_FFRoll");
     };
-    Wait(TEXT("press W, D and C in the same input frame"), [SendKey](AFFRegionSession& Session, auto&)
+    Key(EKeys::RightMouseButton, IE_Pressed);
+    Wait(TEXT("press W, D and Space in the same input frame"), [SendKey](AFFRegionSession& Session, auto&)
     {
-        for (const FKey& Key : {EKeys::W, EKeys::D, EKeys::C})
+        for (const FKey& Button : {EKeys::W, EKeys::D, EKeys::SpaceBar})
         {
-            SendKey(Session, Key, IE_Pressed);
+            SendKey(Session, Button, IE_Pressed);
         }
         return true;
     });
@@ -139,38 +179,57 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Same-frame WASD is relative to camera yaw"), Combat.GetDodgeDirection().Equals(Diagonal, .02));
         TestEqual(TEXT("The exploration roll spends 28 stamina"), Combat.GetStamina(), Run->StaminaBefore - 28.f);
         TestFalse(TEXT("Exploration does not start the Warden fight"), Session.Mine->IsFighting());
-        SendKey(Session, EKeys::C, IE_Released);
-        SendKey(Session, EKeys::SpaceBar, IE_Pressed);
         SendKey(Session, EKeys::LeftShift, IE_Pressed);
         return true;
     });
-    Wait(TEXT("finish the movement phase with movement, jump and sprint held"),
-        [this, Run, Diagonal, bGrounded = true, bWalkSpeed = true, bCameraSteady = true](
+    Wait(TEXT("finish roll travel with movement, Space and sprint held"),
+        [this, Run, Diagonal, bGrounded = true, bWalkSpeed = true, bCameraSteady = true,
+            bStaminaSteady = true, bTravelLocked = true](
             AFFRegionSession& Session, UFFCombatComponent& Combat) mutable
     {
         auto& Player = *Session.Player.Get();
+        const auto& Movement = *Player.GetCharacterMovement();
         bGrounded &= Player.GetCharacterMovement()->IsMovingOnGround();
-        bWalkSpeed &= Player.GetCharacterMovement()->MaxWalkSpeed == Run->WalkSpeed;
         bCameraSteady &= Player.GetFollowCamera()->GetComponentRotation().Equals(Run->View, 1.);
-        if (Combat.IsDodging()) { return false; }
+        const FVector Delta = Player.GetActorLocation() - Run->Start;
+        const FVector PlanarDelta(Delta.X, Delta.Y, 0.);
+        if (Combat.IsDodging())
+        {
+            bWalkSpeed &= Movement.MaxWalkSpeed == Run->WalkSpeed;
+            bStaminaSteady &= Combat.GetStamina() == Run->StaminaBefore - 28.f;
+            bTravelLocked &= PlanarDelta.Equals(Diagonal * 180. * Combat.GetPhaseProgress(), 5.);
+            return false;
+        }
         TestTrue(TEXT("The roll keeps the pawn grounded"), bGrounded);
-        TestTrue(TEXT("Sprint cannot raise walk speed during the roll"), bWalkSpeed);
+        TestTrue(TEXT("Sprint cannot raise walk speed during roll travel"), bWalkSpeed);
+        TestTrue(TEXT("Sprint spends no stamina during roll travel"), bStaminaSteady);
+        TestTrue(TEXT("Held movement follows the locked travel speed and direction"), bTravelLocked);
         TestTrue(TEXT("The follow camera holds its view during the roll"), bCameraSteady);
         TestTrue(TEXT("Movement ends before roll recovery"), Combat.IsRollCommitted());
-        const FVector Delta = Player.GetActorLocation() - Run->Start;
-        TestTrue(TEXT("Holding movement, jump and sprint still yields one 180 cm roll"),
-            FVector(Delta.X, Delta.Y, 0.).Equals(Diagonal * 180., 5.));
+        Run->RecoveryStart = Player.GetActorLocation();
+        const double Distance = FVector::DotProduct(PlanarDelta, Diagonal);
+        // The first recovery sample can already include a frame of ordinary movement.
+        const double OneFrameOfMovement = Movement.MaxWalkSpeed * Session.GetWorld()->GetDeltaSeconds();
+        TestTrue(TEXT("The 180 cm roll hands off to recovery on the locked direction"),
+            Distance >= 175. && Distance <= 185. + OneFrameOfMovement
+            && (PlanarDelta - Diagonal * Distance).IsNearlyZero(5.));
         return true;
     });
     Wait(TEXT("hold movement into roll recovery"), [this, Run, Diagonal, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
-        if (Combat.IsRollCommitted() && Combat.GetPhaseProgress() < .55f) { return false; }
-        const FVector Delta = Session.Player->GetActorLocation() - Run->Start;
-        TestTrue(TEXT("Recovery also suppresses held movement"),
-            FVector(Delta.X, Delta.Y, 0.).Equals(Diagonal * 180., 5.));
-        for (const FKey& Key : {EKeys::W, EKeys::D, EKeys::SpaceBar, EKeys::LeftShift})
+        const auto& Movement = *Session.Player->GetCharacterMovement();
+        const double Distance = FVector::DotProduct(Session.Player->GetActorLocation() - Run->RecoveryStart, Diagonal);
+        const float SprintSpend = Run->StaminaBefore - 28.f - Combat.GetStamina();
+        if (Combat.GetRecoveryRemaining() > 0.f && (Distance <= 5. || SprintSpend <= 0.f)) { return false; }
+        TestTrue(TEXT("Held movement resumes before roll recovery ends"),
+            Combat.GetRecoveryRemaining() > 0.f && Distance > 5.);
+        TestTrue(TEXT("Held sprint resumes during recovery"), Movement.MaxWalkSpeed > Run->WalkSpeed);
+        TestTrue(TEXT("Sprint drains stamina while moving in recovery"), SprintSpend > 0.f && SprintSpend <= .4f);
+        TestTrue(TEXT("Held Space leaves the pawn grounded in recovery"), Movement.IsMovingOnGround());
+        TestFalse(TEXT("Held Space does not start another roll"), Combat.IsDodging());
+        for (const FKey& Button : {EKeys::W, EKeys::D, EKeys::SpaceBar, EKeys::LeftShift, EKeys::RightMouseButton})
         {
-            SendKey(Session, Key, IE_Released);
+            SendKey(Session, Button, IE_Released);
         }
         return true;
     });
@@ -194,21 +253,21 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     Stand(Meadow, MeadowView);
     Tap(EKeys::H);
     Wait(TEXT("open the build menu"), [](AFFRegionSession& Session, auto&) { return Session.bBuilding; });
-    Tap(EKeys::C);
-    Wait(TEXT("verify the build menu suppresses C"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    TapRoll();
+    Wait(TEXT("verify the build menu suppresses the roll input"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
-        TestFalse(TEXT("C cannot start a roll from the build menu"), Combat.IsRollCommitted());
+        TestFalse(TEXT("RMB and Space cannot start a roll from the build menu"), Combat.IsRollCommitted());
         TestEqual(TEXT("A suppressed roll spends no stamina"), Combat.GetStamina(), Run->StaminaBefore);
         TestTrue(TEXT("A suppressed roll leaves the pawn in place"), Session.Player->GetActorLocation().Equals(Run->Start, 2.));
         return true;
     });
     Tap(EKeys::I);
     Wait(TEXT("close the build menu"), [](AFFRegionSession& Session, auto&) { return !Session.bBuilding; });
-    Tap(EKeys::C);
+    TapRoll();
     Wait(TEXT("start the neutral roll"), [this](auto&, UFFCombatComponent& Combat)
     {
         if (!Combat.IsDodging()) { return false; }
-        TestTrue(TEXT("C without movement rolls backward from the character's facing"),
+        TestTrue(TEXT("A roll without movement goes backward from the character's facing"),
             Combat.GetDodgeDirection().Equals(-FVector::ForwardVector, .02));
         return true;
     });
@@ -222,7 +281,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     });
 
     Stand(FVector(5220., 0., 96.), FRotator::ZeroRotator);
-    Tap(EKeys::C);
+    TapRoll();
     Wait(TEXT("roll on the Warden challenge mark"), [](auto&, UFFCombatComponent& Combat) { return Combat.IsDodging(); });
     Tap(EKeys::F);
     Wait(TEXT("verify the roll prevents challenging the Warden"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
@@ -237,20 +296,36 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         return Session.Mine->IsFighting() && Session.Mine->EnemyHealth() > 0.f;
     });
-    Tap(EKeys::C);
-    Wait(TEXT("roll in the active Warden fight"), [this, HasRollAnimation](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    Key(EKeys::RightMouseButton, IE_Pressed);
+    Wait(TEXT("guard in the active Warden fight"), [this, Run](auto&, UFFCombatComponent& Combat)
+    {
+        if (!Combat.IsGuarding()) { return false; }
+        Run->StaminaBefore = Combat.GetMaxStamina();
+        TestEqual(TEXT("Guard spends five stamina"), Combat.GetStamina(), Run->StaminaBefore - 5.f);
+        return true;
+    });
+    Tap(EKeys::SpaceBar);
+    Wait(TEXT("roll in the active Warden fight"), [this, Run, HasRollAnimation](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Combat.IsDodging()) { return false; }
         TestTrue(TEXT("The armed roll uses the same clip"), HasRollAnimation(Session));
-        TestTrue(TEXT("C also rolls while the encounter is active"), Session.Mine->IsFighting());
-        TestEqual(TEXT("The combat roll spends 28 stamina"), Combat.GetStamina(), Combat.GetMaxStamina() - 28.f);
+        TestTrue(TEXT("RMB and Space roll while the encounter is active"), Session.Mine->IsFighting());
+        TestEqual(TEXT("The combat roll credits guard toward the 28 stamina cost"),
+            Combat.GetStamina(), Run->StaminaBefore - 28.f);
         return true;
     });
+    Wait(TEXT("finish the combat roll with RMB still held"), [this](auto&, UFFCombatComponent& Combat)
+    {
+        if (Combat.IsRollCommitted()) { return false; }
+        TestFalse(TEXT("Held RMB does not restart guard after the roll"), Combat.IsGuarding());
+        return true;
+    });
+    Key(EKeys::RightMouseButton, IE_Released);
 
     // Retreat must not cancel a roll in progress or pay back its stamina.
     Wait(TEXT("recover inside the mine"), [](auto&, UFFCombatComponent& Combat) { return Combat.IsIdle(); });
     Stand(FVector(4630., 0., 96.), FRotator::ZeroRotator);
-    Tap(EKeys::C);
+    TapRoll();
     Wait(TEXT("roll out of the mine fight"), [this](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (Session.Mine->IsFighting()) { return false; }
@@ -262,6 +337,110 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         if (!Combat.IsIdle()) { return false; }
         TestTrue(TEXT("Exit roll finishes its full travel"), FMath::IsNearlyEqual(Session.Player->GetActorLocation().X, 4450., 4.));
+        return true;
+    });
+    // Change the key after takeoff. Travel stays locked, then held input takes over in recovery.
+    struct FDirection { FKey First; FKey Second; double Forward; double Right; };
+    const FDirection Directions[] = {
+        {EKeys::W, {}, 1., 0.}, {EKeys::S, {}, -1., 0.}, {EKeys::A, {}, 0., -1.}, {EKeys::D, {}, 0., 1.},
+        {EKeys::W, EKeys::A, 1., -1.}, {EKeys::W, EKeys::D, 1., 1.},
+        {EKeys::S, EKeys::A, -1., -1.}, {EKeys::S, EKeys::D, -1., 1.}
+    };
+    for (const FDirection& Direction : Directions)
+    {
+        Stand(Meadow, MeadowView);
+        const FVector Expected = FVector(-Direction.Right, Direction.Forward, 0.).GetSafeNormal();
+        Wait(TEXT("hold roll modifier"), [SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            Combat.ResetCombat();
+            SendKey(Session, EKeys::RightMouseButton, IE_Pressed);
+            return true;
+        });
+        Wait(TEXT("press direction and Space"), [SendKey, Direction](AFFRegionSession& Session, auto&)
+        {
+            SendKey(Session, Direction.First, IE_Pressed);
+            if (Direction.Second.IsValid()) { SendKey(Session, Direction.Second, IE_Pressed); }
+            SendKey(Session, EKeys::SpaceBar, IE_Pressed);
+            return true;
+        });
+        Wait(TEXT("check camera-relative heading"), [this, SendKey, Direction, Expected](
+            AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (!Combat.IsDodging()) { return false; }
+            TestTrue(TEXT("Uses the requested WASD heading"), Combat.GetDodgeDirection().Equals(Expected, .01));
+            SendKey(Session, EKeys::SpaceBar, IE_Released);
+            SendKey(Session, EKeys::RightMouseButton, IE_Released);
+            SendKey(Session, Direction.First, IE_Released);
+            if (Direction.Second.IsValid()) { SendKey(Session, Direction.Second, IE_Released); }
+            if (Direction.First == EKeys::W && !Direction.Second.IsValid())
+            {
+                SendKey(Session, EKeys::A, IE_Pressed);
+            }
+            return true;
+        });
+        Wait(TEXT("finish directional travel"), [this, Run, Expected, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (Combat.IsDodging()) { return false; }
+            const FVector Delta = Session.Player->GetActorLocation() - Run->Start;
+            if (Expected.Equals(FVector::RightVector))
+            {
+                if (Combat.IsRollCommitted() && Delta.X < 5.) { return false; }
+                TestTrue(TEXT("W to A steers immediately after travel, not mid-roll"),
+                    Combat.IsRollCommitted() && Delta.X >= 5. && FMath::IsNearlyEqual(Delta.Y, 180., 4.));
+                SendKey(Session, EKeys::A, IE_Released);
+            }
+            else
+            {
+                TestTrue(TEXT("Released direction still rolls 180 cm"), FVector(Delta.X, Delta.Y, 0.).Equals(Expected * 180., 4.));
+            }
+            return true;
+        });
+    }
+
+    Stand(Meadow, MeadowView);
+    Wait(TEXT("prepare sprint"), [SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        Combat.ResetCombat();
+        SendKey(Session, EKeys::LeftShift, IE_Pressed);
+        return true;
+    });
+    AddCommand(new FWaitLatentCommand(.25f));
+    Wait(TEXT("stationary sprint input"), [this, Run, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        TestEqual(TEXT("Holding Shift while stationary costs nothing"), Combat.GetStamina(), Combat.GetMaxStamina());
+        Run->SprintStart = Session.GetWorld()->GetTimeSeconds();
+        SendKey(Session, EKeys::W, IE_Pressed);
+        return true;
+    });
+    Wait(TEXT("sprint then jump"), [Run, SendKey](AFFRegionSession& Session, auto&)
+    {
+        if (Session.GetWorld()->GetTimeSeconds() - Run->SprintStart < .3) { return false; }
+        SendKey(Session, EKeys::SpaceBar, IE_Pressed);
+        return true;
+    });
+    Wait(TEXT("check sprint cost during a running jump"), [this, Run, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        const double Elapsed = Session.GetWorld()->GetTimeSeconds() - Run->SprintStart;
+        if (Elapsed < 1.) { return false; }
+        TestTrue(TEXT("Running jump stays airborne"), Session.Player->GetCharacterMovement()->IsFalling());
+        const float Cost = Combat.GetMaxStamina() - Combat.GetStamina();
+        TestTrue(TEXT("Two per second while moving, even in the air"), FMath::Abs(Cost - 2. * Elapsed) < .1);
+        AddInfo(FString::Printf(TEXT("Sprint duration %.3f s, cost %.3f stamina"), Elapsed, Cost));
+        SendKey(Session, EKeys::SpaceBar, IE_Released);
+        return true;
+    });
+    Wait(TEXT("approach exhaustion"), [](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        if (!Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
+        Combat.DrainSprintStamina((Combat.GetStamina() - .2f) * .5f);
+        return true;
+    });
+    Wait(TEXT("exhaustion restores normal speed"), [this, Run, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        if (Combat.GetStamina() > 0.f) { return false; }
+        TestEqual(TEXT("No sprint at zero stamina"), Session.Player->GetCharacterMovement()->MaxWalkSpeed, Run->WalkSpeed);
+        SendKey(Session, EKeys::W, IE_Released);
+        SendKey(Session, EKeys::LeftShift, IE_Released);
         return true;
     });
     return true;

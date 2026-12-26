@@ -413,7 +413,7 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
     {
         FaceOpponent();
     }
-    else
+    else if (!PlayerCombat->AllowsMovement())
     {
         Player->ConsumeMovementInputVector();
         Player->StopJumping();

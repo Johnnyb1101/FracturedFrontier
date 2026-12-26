@@ -138,6 +138,7 @@ private:
     bool Save(bool bRecovery);
     void Checkpoint(const FString& Message);
     void CombatKey(FKey Key);
+    void RequestRoll();
     void ReleaseGuard();
     bool CanChallenge() const;
     bool AtBell() const;

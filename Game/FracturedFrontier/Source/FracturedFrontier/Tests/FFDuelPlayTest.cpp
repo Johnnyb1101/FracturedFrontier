@@ -6,6 +6,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputKeyEventArgs.h"
@@ -31,6 +32,7 @@ bool FFFDuelPlayTest::RunTest(const FString& Parameters)
         FString Slot = TEXT("FF_Test_Duel_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         FGuid PlayerId;
         int32 Sword = 0;
+        float StaminaBefore = 0.f;
         bool bFailed = false;
     };
     const auto Run = MakeShared<FRun>();
@@ -152,12 +154,64 @@ bool FFFDuelPlayTest::RunTest(const FString& Parameters)
         return A.State->GetPersistentPlayerId() == Run->PlayerId && Progress.GetSpentPoints() == 2
             && Progress.GetSwordProficiency() == Run->Sword && A.PlayerCombat->GetMaxStamina() == 110.f;
     });
+    Wait(TEXT("stand on the arena floor"), [](auto& A)
+    {
+        return A.Player->GetCharacterMovement()->IsMovingOnGround();
+    });
+    Key(EKeys::SpaceBar, IE_Pressed);
+    Wait(TEXT("Space alone jumps in the duel arena"), [this](auto& A)
+    {
+        if (!A.Player->GetCharacterMovement()->IsFalling()) { return false; }
+        TestTrue(TEXT("Jumping leaves duel combat idle"), A.PlayerCombat->IsIdle());
+        TestEqual(TEXT("Jumping spends no stamina"), A.PlayerCombat->GetStamina(), A.PlayerCombat->GetMaxStamina());
+        return true;
+    });
+    Key(EKeys::SpaceBar, IE_Released);
+    Wait(TEXT("land before challenging the restored opponent"), [](auto& A)
+    {
+        return A.Player->GetCharacterMovement()->IsMovingOnGround();
+    });
     Press(EKeys::E);
     Key(EKeys::RightMouseButton, IE_Pressed);
     Wait(TEXT("successful block"), [](auto& A) { return A.State->GetProgression().GetDefenseProficiency() > 0; });
     Key(EKeys::RightMouseButton, IE_Released);
+    Wait(TEXT("record stamina after the block"), [Run](auto& A)
+    {
+        if (!A.PlayerCombat->IsIdle()) { return false; }
+        Run->StaminaBefore = A.PlayerCombat->GetStamina();
+        return true;
+    });
     Press(EKeys::C);
-    Wait(TEXT("dodge input"), [](auto& A) { return A.PlayerCombat->IsDodging(); });
+    Wait(TEXT("verify C alone is harmless during the duel"), [this, Run](auto& A)
+    {
+        TestTrue(TEXT("C leaves duel combat idle"), A.PlayerCombat->IsIdle());
+        TestTrue(TEXT("C spends no stamina in the duel"), A.PlayerCombat->GetStamina() >= Run->StaminaBefore);
+        Run->StaminaBefore = A.PlayerCombat->GetStamina();
+        return true;
+    });
+    Key(EKeys::RightMouseButton, IE_Pressed);
+    Wait(TEXT("guard before the duel roll"), [this, Run](auto& A)
+    {
+        if (!A.PlayerCombat->IsGuarding()) { return false; }
+        TestEqual(TEXT("Duel guard spends five stamina"), A.PlayerCombat->GetStamina(), Run->StaminaBefore - 5.f);
+        return true;
+    });
+    Press(EKeys::SpaceBar);
+    Wait(TEXT("RMB and Space start the duel roll"), [this, Run](auto& A)
+    {
+        if (!A.PlayerCombat->IsDodging()) { return false; }
+        TestEqual(TEXT("The duel roll credits guard toward the 28 stamina cost"),
+            A.PlayerCombat->GetStamina(), Run->StaminaBefore - 28.f);
+        TestTrue(TEXT("The duel roll keeps the pawn grounded"), A.Player->GetCharacterMovement()->IsMovingOnGround());
+        return true;
+    });
+    Wait(TEXT("finish the duel roll with RMB still held"), [this](auto& A)
+    {
+        if (A.PlayerCombat->IsRollCommitted()) { return false; }
+        TestFalse(TEXT("Held RMB does not restart duel guard"), A.PlayerCombat->IsGuarding());
+        return true;
+    });
+    Key(EKeys::RightMouseButton, IE_Released);
     Wait(TEXT("defeat"), [](auto& A) { return A.Round == EFFDuelState::Lost; }, 24.);
     Press(EKeys::E);
     Wait(TEXT("respawn with progress"), [Run](auto& A)

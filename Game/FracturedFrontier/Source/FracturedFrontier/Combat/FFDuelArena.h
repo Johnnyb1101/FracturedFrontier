@@ -69,9 +69,6 @@ private:
     UPROPERTY(EditInstanceOnly, Category="Actions")
     TObjectPtr<UInputAction> GuardAction;
 
-    UPROPERTY(EditInstanceOnly, Category="Actions")
-    TObjectPtr<UInputAction> DodgeAction;
-
     UPROPERTY(Transient)
     TObjectPtr<UFFDuelHUD> HUD;
 
