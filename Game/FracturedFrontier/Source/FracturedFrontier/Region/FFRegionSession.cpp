@@ -119,8 +119,18 @@ void AFFRegionSession::BeginPlay()
         EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Z, EKeys::X,
         EKeys::H, EKeys::F, EKeys::Enter, EKeys::BackSpace, EKeys::G, EKeys::P, EKeys::Y, EKeys::T})
     {
-        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey);
+        [[maybe_unused]] FInputKeyBinding& Binding = InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey);
+#if UE_BUILD_DEVELOPMENT
+        Binding.bExecuteWhenPaused = Key == EKeys::One || Key == EKeys::Two || Key == EKeys::Three
+            || Key == EKeys::Four || Key == EKeys::Five;
+#endif
     }
+#if UE_BUILD_DEVELOPMENT
+    for (const FKey& Key : {EKeys::M, EKeys::Six})
+    {
+        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::PracticeKey).bExecuteWhenPaused = true;
+    }
+#endif
     for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::Q})
     {
         InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::CombatKey);
@@ -134,6 +144,9 @@ void AFFRegionSession::BeginPlay()
 
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
+#if UE_BUILD_DEVELOPMENT
+    if (bPracticeMenu && PC.IsValid()) { PC->SetPause(false); }
+#endif
     bReady = false;
     if (Player.IsValid()) { Player->OnDodgeRequested.Unbind(); }
     BossView->StopScene();
@@ -154,6 +167,10 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 
 void AFFRegionSession::QueueKey(FKey Key)
 {
+#if UE_BUILD_DEVELOPMENT
+    if (bPracticeMenu) { PracticeKey(Key); return; }
+    if (bPracticing || (PC.IsValid() && PC->IsPaused())) { return; }
+#endif
     if (BossScene)
     {
         if (Key == EKeys::Enter && (Progress.SeenScenes & BossScene)) { bSkipScene = true; }
@@ -182,7 +199,10 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     }
     FeedbackTime = FMath::Max(0.f, FeedbackTime - DeltaSeconds);
     const bool bHadVigor = VigorSeconds > 0.f;
-    UpdateTime(DeltaSeconds);
+#if UE_BUILD_DEVELOPMENT
+    if (bPracticeMenu) { return; }
+#endif
+    if (!JourneySuspended()) { UpdateTime(DeltaSeconds); }
     RefreshTime -= DeltaSeconds;
     // Resolve the roll after this input frame's movement bindings, before either combatant ticks.
     if (bRollRequested)
@@ -198,6 +218,13 @@ void AFFRegionSession::Tick(float DeltaSeconds)
             RefreshTime = 0.f;
         }
     }
+#if UE_BUILD_DEVELOPMENT
+    if (bPracticing)
+    {
+        UpdatePractice(DeltaSeconds);
+        return;
+    }
+#endif
     UpdateMine(DeltaSeconds, bHadVigor);
     if (BossScene) { return; }
     if ((OpenAnchor.IsValid() && !Camp->InReach(*OpenAnchor.Get()))
@@ -231,7 +258,8 @@ void AFFRegionSession::CloseMenu()
 
 void AFFRegionSession::HandleKey(FKey Key)
 {
-    if (!State->HasAuthority() || BossScene || Mine->IsBusy() || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
+    if (JourneySuspended() || !State->HasAuthority() || BossScene || Mine->IsBusy()
+        || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
     {
         return;
     }
@@ -431,7 +459,8 @@ bool AFFRegionSession::InReach(const AActor& Site) const
 
 EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshopSite& Site)
 {
-    if (!bReady || BossScene || bBellPending || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || JourneySuspended() || BossScene || bBellPending || Mine->IsBusy()
+        || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !Player.IsValid() || !User.HasAuthority()
         || !Sites.Contains(&Site))
     {
@@ -475,7 +504,8 @@ EFFInteractionResult AFFRegionSession::UseSite(AFFPlayerState& User, AFFWorkshop
 
 EFFInteractionResult AFFRegionSession::UsePiece(AFFPlayerState& User, AFFCampPiece& Piece)
 {
-    if (!bReady || BossScene || bBellPending || Mine->IsBusy() || RockfallTime > 0.f || TransitionFrame == GFrameCounter
+    if (!bReady || JourneySuspended() || BossScene || bBellPending || Mine->IsBusy()
+        || RockfallTime > 0.f || TransitionFrame == GFrameCounter
         || &User != State.Get() || !User.HasAuthority() || !Camp->InReach(Piece))
     {
         return EFFInteractionResult::InvalidState;
@@ -748,12 +778,22 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
 void AFFRegionSession::Refresh()
 {
     RefreshTime = .08f;
+#if UE_BUILD_DEVELOPMENT
+    if (JourneySuspended())
+    {
+        RefreshPractice();
+        return;
+    }
+#endif
     FFFRegionView View;
     DescribeRoute(View);
     DescribeProgress(View);
     DescribeMenu(View);
     DescribeMine(View);
     DescribeBoss(View);
+#if UE_BUILD_DEVELOPMENT
+    if (!Mine->IsBusy() && !bBellPending) { View.Effects += TEXT("    [ M ]   Practice"); }
+#endif
     if (View.Title.IsEmpty() && !Mine->IsFighting())
     {
         View.Bearing += FString::Printf(TEXT("   ·   RMB+Space Roll   ·   Stamina %d"), FMath::FloorToInt(Mine->Stamina()));
@@ -810,6 +850,7 @@ namespace
 
 bool AFFRegionSession::Save(bool bRecovery)
 {
+    if (JourneySuspended()) { return false; }
     if (!State->HasAuthority() || Mine->IsBusy() || RockfallTime > 0.f || Player->GetActorLocation().X > 7040.
         || !Player->GetCharacterMovement()->IsMovingOnGround()
         || !IsSafePosition(Player->GetActorLocation()))
@@ -860,6 +901,7 @@ bool AFFRegionSession::Save(bool bRecovery)
 
 void AFFRegionSession::Load(bool bRecovery)
 {
+    if (JourneySuspended()) { return; }
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);

@@ -128,6 +128,34 @@ void UFFCombatComponent::ResetCombat(float NewHealth)
     HealthDelay = 7.f;
 }
 
+#if UE_BUILD_DEVELOPMENT
+void UFFCombatComponent::SuspendJourney()
+{
+    check(IsIdle() && !JourneyVitals);
+    JourneyVitals = FJourneyVitals{Health, Stamina, HealthDelay, StaminaDelay, ParryCooldown};
+}
+
+void UFFCombatComponent::RefillPracticeVitals()
+{
+    if (JourneyVitals && IsAlive())
+    {
+        Health = MaxHealth;
+        Stamina = MaxStamina;
+    }
+}
+
+void UFFCombatComponent::ResumeJourney()
+{
+    check(JourneyVitals);
+    ResetCombat(JourneyVitals->Health);
+    Stamina = JourneyVitals->Stamina;
+    HealthDelay = JourneyVitals->HealthDelay;
+    StaminaDelay = JourneyVitals->StaminaDelay;
+    ParryCooldown = JourneyVitals->ParryCooldown;
+    JourneyVitals.Reset();
+}
+#endif
+
 void UFFCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     ResetCombat();

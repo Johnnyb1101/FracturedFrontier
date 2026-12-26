@@ -48,6 +48,11 @@ public:
         float StaminaRegenMultiplier = 1.f);
     void SetDamageBonus(float DamageBonus);
     void ResetCombat(float NewHealth = -1.f);
+#if UE_BUILD_DEVELOPMENT
+    void SuspendJourney();
+    void RefillPracticeVitals();
+    void ResumeJourney();
+#endif
     bool TryAttack(bool bHeavy = false);
     bool StartGuard();
     void StopGuard();
@@ -90,6 +95,17 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+#if UE_BUILD_DEVELOPMENT
+    struct FJourneyVitals
+    {
+        float Health;
+        double Stamina;
+        float HealthDelay;
+        float StaminaDelay;
+        float ParryCooldown;
+    };
+    TOptional<FJourneyVitals> JourneyVitals;
+#endif
     const FFFSwordStrike& Strike(bool bHeavy) const;
     void BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const;
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);

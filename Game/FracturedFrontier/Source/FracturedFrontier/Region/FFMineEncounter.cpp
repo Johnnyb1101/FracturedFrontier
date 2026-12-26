@@ -92,11 +92,65 @@ void UFFMineEncounter::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
+const FFFInventory& UFFMineEncounter::GetCombatInventory() const
+{
+#if UE_BUILD_DEVELOPMENT
+    if (PracticeItems) { return *PracticeItems; }
+#endif
+    return State->GetInventory();
+}
+
+FFFInventory& UFFMineEncounter::EditCombatInventory()
+{
+#if UE_BUILD_DEVELOPMENT
+    if (PracticeItems) { return *PracticeItems; }
+#endif
+    return State->EditInventory();
+}
+
+#if UE_BUILD_DEVELOPMENT
+bool UFFMineEncounter::EquipPracticeSword(int32 Quality)
+{
+    // Exercise normal equipment, damage and wear without borrowing a single journey item.
+    FFFInventory Items;
+    if (Quality > 0)
+    {
+        if (!Items.TryGather(0, Items.GetRevision()).IsEmpty()
+            || !Items.TryGather(2, Items.GetRevision()).IsEmpty()
+            || !Items.TryCraft(EFFRecipe::Forge, false, Items.GetRevision()).IsEmpty()
+            || !Items.TryEquip(Items.GetRevision()).IsEmpty()) { return false; }
+        if (Quality == 2 && (!Items.TryGather(6, Items.GetRevision()).IsEmpty()
+            || !Items.TryCraft(EFFRecipe::Temper, true, Items.GetRevision()).IsEmpty())) { return false; }
+    }
+    if (!PracticeItems)
+    {
+        if (!IsValid(PlayerCombat) || !PlayerCombat->IsIdle()) { return false; }
+        PlayerCombat->SuspendJourney();
+    }
+    PracticeItems = MoveTemp(Items);
+    PlayerCombat->SetDamageBonus(PracticeItems->GetDamageBonus());
+    if (IsValid(PlayerPresentation)) { PlayerPresentation->SetPlayerSwordQuality(Quality); }
+    return true;
+}
+
+void UFFMineEncounter::RefillPracticeVitals()
+{
+    PlayerCombat->RefillPracticeVitals();
+}
+
+void UFFMineEncounter::EndPractice()
+{
+    PracticeItems.Reset();
+    PlayerCombat->SetDamageBonus(GetCombatInventory().GetDamageBonus());
+    PlayerCombat->ResumeJourney();
+}
+#endif
+
 void UFFMineEncounter::SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor)
 {
     if (IsValid(PlayerCombat) && State.IsValid())
     {
-        PlayerCombat->SetBonuses(State->GetInventory().GetDamageBonus(), ExtraStamina, ExtraHealth,
+        PlayerCombat->SetBonuses(GetCombatInventory().GetDamageBonus(), ExtraStamina, ExtraHealth,
             bVigor ? 1.1f : 1.f);
     }
 }
@@ -158,7 +212,7 @@ bool UFFMineEncounter::StartFight(bool bNight, bool bBoss)
     PlayerMovement->bOrientRotationToMovement = false;
     SavedCameraResponse = Player->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
     PlayerPresentation = ShowCombat(*Player.Get(), PlayerCombat, false);
-    const auto& Inventory = State->GetInventory();
+    const auto& Inventory = GetCombatInventory();
     PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
     PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
     PlayerPresentation->SetPlayerSwordQuality(Inventory.IsEquipped() ? Inventory.GetQuality() : 0);
@@ -338,7 +392,7 @@ void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatCom
     if (Attacker == PlayerCombat && Defender == EnemyCombat
         && (Result == EFFCombatResult::Hit || Result == EFFCombatResult::Killed))
     {
-        auto& Inventory = State->EditInventory();
+        auto& Inventory = EditCombatInventory();
         Inventory.WearSword();
         PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
         if (AwaitingTransition() && Enemy.IsValid())
