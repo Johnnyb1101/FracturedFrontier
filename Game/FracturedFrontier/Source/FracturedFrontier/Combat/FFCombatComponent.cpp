@@ -27,7 +27,7 @@ namespace
     constexpr float GuardCost = 5.f;
     constexpr float ParryWindow = .20f;
     constexpr float DodgeCost = 28.f;
-    constexpr double SprintCostPerSecond = 2.;
+    constexpr double SprintCostPerSecond = 5.;
     constexpr float DodgeDuration = .40f;
     constexpr float DodgeDistance = 180.f;
     constexpr float DodgeRecovery = .20f;

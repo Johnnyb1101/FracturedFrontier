@@ -224,7 +224,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Held movement resumes before roll recovery ends"),
             Combat.GetRecoveryRemaining() > 0.f && Distance > 5.);
         TestTrue(TEXT("Held sprint resumes during recovery"), Movement.MaxWalkSpeed > Run->WalkSpeed);
-        TestTrue(TEXT("Sprint drains stamina while moving in recovery"), SprintSpend > 0.f && SprintSpend <= .4f);
+        TestTrue(TEXT("Sprint drains at most one stamina in 200 ms of recovery"), SprintSpend > 0.f && SprintSpend <= 1.f);
         TestTrue(TEXT("Held Space leaves the pawn grounded in recovery"), Movement.IsMovingOnGround());
         TestFalse(TEXT("Held Space does not start another roll"), Combat.IsDodging());
         for (const FKey& Button : {EKeys::W, EKeys::D, EKeys::SpaceBar, EKeys::LeftShift, EKeys::RightMouseButton})
@@ -424,7 +424,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         if (Elapsed < 1.) { return false; }
         TestTrue(TEXT("Running jump stays airborne"), Session.Player->GetCharacterMovement()->IsFalling());
         const float Cost = Combat.GetMaxStamina() - Combat.GetStamina();
-        TestTrue(TEXT("Two per second while moving, even in the air"), FMath::Abs(Cost - 2. * Elapsed) < .1);
+        TestTrue(TEXT("Five per second while moving, even in the air"), FMath::Abs(Cost - 5. * Elapsed) < .1);
         AddInfo(FString::Printf(TEXT("Sprint duration %.3f s, cost %.3f stamina"), Elapsed, Cost));
         SendKey(Session, EKeys::SpaceBar, IE_Released);
         return true;
@@ -432,7 +432,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("approach exhaustion"), [](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
-        Combat.DrainSprintStamina((Combat.GetStamina() - .2f) * .5f);
+        Combat.DrainSprintStamina((Combat.GetStamina() - .2f) / 5.f);
         return true;
     });
     Wait(TEXT("exhaustion restores normal speed"), [this, Run, SendKey](AFFRegionSession& Session, UFFCombatComponent& Combat)

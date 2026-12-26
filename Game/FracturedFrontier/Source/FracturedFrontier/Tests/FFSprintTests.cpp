@@ -33,26 +33,30 @@ bool FFFSprintTest::RunTest(const FString& Parameters)
             Combat->DrainSprintStamina(Delta);
             Tick(Delta);
         }
-        TestEqual(FString::Printf(TEXT("Ten seconds cost 20 stamina at %d FPS"), Rate), Combat->GetStamina(), 80.f);
+        TestEqual(FString::Printf(TEXT("Ten seconds cost 50 stamina at %d FPS"), Rate), Combat->GetStamina(), 50.f);
         Tick(.5f);
-        TestEqual(TEXT("Recovery delay applies after sprinting"), Combat->GetStamina(), 80.f);
+        TestEqual(TEXT("Recovery delay applies after sprinting"), Combat->GetStamina(), 50.f);
         Tick(.5f);
-        TestTrue(TEXT("Normal regeneration resumes"), Combat->GetStamina() > 80.f);
+        TestTrue(TEXT("Normal regeneration resumes"), Combat->GetStamina() > 50.f);
     }
 
     Combat->SetBonuses(0.f, 10.f, 0.f, 1.1f);
     Combat->ResetCombat();
     Combat->DrainSprintStamina(10.f);
-    TestEqual(TEXT("Vigor increases the pool without changing sprint cost"), Combat->GetStamina(), 90.f);
+    TestEqual(TEXT("Vigor increases the pool without changing sprint cost"), Combat->GetStamina(), 60.f);
     Tick(.9f);
-    TestEqual(TEXT("Vigor still improves regeneration"), Combat->GetStamina(), 97.15f);
+    TestEqual(TEXT("Vigor still improves regeneration"), Combat->GetStamina(), 67.15f);
     Combat->SetBonuses(0.f, 0.f);
     Combat->ResetCombat();
-    TestFalse(TEXT("50 seconds exhaust the normal pool"), Combat->DrainSprintStamina(50.f));
+    TestTrue(TEXT("One second remains after 19 seconds"), Combat->DrainSprintStamina(19.f));
+    TestEqual(TEXT("Five stamina left"), Combat->GetStamina(), 5.f);
+    TestFalse(TEXT("20 seconds exhaust the normal pool"), Combat->DrainSprintStamina(1.f));
     TestEqual(TEXT("No overspend"), Combat->GetStamina(), 0.f);
 
+    // Use whole seconds so rounding cannot move either case across the 28-point threshold.
+    Combat->SetBonuses(0.f, 2.f);
     Combat->ResetCombat();
-    Combat->DrainSprintStamina(36.5f);
+    Combat->DrainSprintStamina(15.f);
     TestTrue(TEXT("Guard with 27 stamina"), Combat->StartGuard());
     TestFalse(TEXT("Unaffordable roll fails"), Combat->TryDodge(FVector::ForwardVector));
     TestTrue(TEXT("Guard and original parry remain active"), Combat->IsGuarding() && Combat->IsParrying());
@@ -60,8 +64,9 @@ bool FFFSprintTest::RunTest(const FString& Parameters)
     Tick(.21f);
     TestFalse(TEXT("Failed roll cannot refresh parry"), Combat->IsParrying());
 
+    Combat->SetBonuses(0.f, 3.f);
     Combat->ResetCombat();
-    Combat->DrainSprintStamina(36.f);
+    Combat->DrainSprintStamina(15.f);
     TestTrue(TEXT("Exactly 28 covers guard and roll"), Combat->StartGuard() && Combat->TryDodge(FVector::ForwardVector));
     TestEqual(TEXT("Guard credit counted once"), Combat->GetStamina(), 0.f);
     TestFalse(TEXT("No overlapping guard or roll protection at startup"), Combat->IsGuarding() || Combat->IsInvulnerable());
