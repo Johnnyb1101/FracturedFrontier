@@ -17,6 +17,15 @@ enum class EFFCombatResult : uint8
     Hit, Blocked, Parried, GuardBroken, Dodged, Killed
 };
 
+/** The accepted world-space sample, even when a frame crossed the entire swing. */
+struct FFFSwordContact
+{
+    FVector Base;
+    FVector Tip;
+    FVector ImpactPoint;
+};
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FFFOnSwordContact, EFFCombatResult, const FFFSwordContact&);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FFFOnCombatResult, UFFCombatComponent*, UFFCombatComponent*, EFFCombatResult);
 DECLARE_MULTICAST_DELEGATE_OneParam(FFFOnCombatDeath, UFFCombatComponent*);
 
@@ -68,8 +77,11 @@ public:
     float GetRollExitSpeed() const;
     bool IsInvulnerable() const;
     bool IsParrying() const;
+    /** The committed sweep, held at its first or last sample outside the active window. */
     void GetBladeEndpoints(FVector& Base, FVector& Tip) const;
 
+    /** Defender-only visual feedback. Misses, dodges and floor shocks have no blade contact. */
+    FFFOnSwordContact OnSwordContact;
     /** Both participants receive (attacker, defender, outcome). Only the victim receives OnDeath(killer). */
     FFFOnCombatResult OnCombatResult;
     FFFOnCombatDeath OnDeath;
@@ -79,7 +91,7 @@ protected:
 
 private:
     const FFFSwordStrike& Strike(bool bHeavy) const;
-    FVector BladeDirection(const FVector& Forward, float Alpha) const;
+    void BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const;
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
     bool CanStart(float Cost, bool bAllowGuard = false) const;
     void Spend(float Cost);
@@ -87,7 +99,7 @@ private:
     void MoveRoll(float Seconds);
     void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
         float StartOffset, float Seconds);
-    void ResolveContact(UFFCombatComponent& Defender, float ContactOffset, bool bFloorShock);
+    void ResolveContact(UFFCombatComponent& Defender, float ContactOffset, const FFFSwordContact* Contact);
     EFFCombatResult ReceiveStrike(UFFCombatComponent& Source, float ContactOffset, bool bFloorShock);
 
     float Health = 100.f;

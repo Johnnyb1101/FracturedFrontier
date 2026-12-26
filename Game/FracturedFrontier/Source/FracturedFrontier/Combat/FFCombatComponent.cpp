@@ -72,12 +72,14 @@ void UFFCombatComponent::ResumeAfterFracture()
     }
 }
 
-FVector UFFCombatComponent::BladeDirection(const FVector& Forward, float Alpha) const
+void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const
 {
-    // The visible blade and its collision samples share the same committed vertical arc.
+    // Only the boss's overhead uses a vertical arc.
     const FVector Axis = bBellbreaker && IsHeavyAttack()
-        ? FVector::CrossProduct(Forward, FVector::UpVector) : FVector::UpVector;
-    return Forward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
+        ? FVector::CrossProduct(SwingForward, FVector::UpVector) : FVector::UpVector;
+    const FVector Direction = SwingForward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
+    Base = Origin + Direction * HiltDistance;
+    Tip = Origin + Direction * GetReach();
 }
 
 const FFFSwordStrike& UFFCombatComponent::Strike(bool bHeavy) const
@@ -380,7 +382,14 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 void UFFCombatComponent::GetBladeEndpoints(FVector& Base, FVector& Tip) const
 {
     const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
-    const FVector Forward = IsAttacking() ? SwingForward : GetOwner()->GetActorForwardVector();
+    if (IsAttacking())
+    {
+        const float Alpha = Phase == EFFCombatPhase::Windup ? 0.f
+            : Phase == EFFCombatPhase::Active ? GetPhaseProgress() : 1.f;
+        BladeSegment(Origin, Alpha, Base, Tip);
+        return;
+    }
+    const FVector Forward = GetOwner()->GetActorForwardVector();
     const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
     const FVector Rest = (Forward + Right * .55 - FVector::UpVector * .35).GetSafeNormal();
     FVector Direction = Rest;
@@ -391,19 +400,6 @@ void UFFCombatComponent::GetBladeEndpoints(FVector& Base, FVector& Tip) const
     }
     else
     {
-        const float Progress = GetPhaseProgress();
-        if (Phase == EFFCombatPhase::Windup)
-        {
-            Direction = FMath::Lerp(Rest, BladeDirection(Forward, 0.f), Progress).GetSafeNormal();
-        }
-        else if (Phase == EFFCombatPhase::Active)
-        {
-            Direction = BladeDirection(Forward, Progress);
-        }
-        else if (IsAttacking())
-        {
-            Direction = FMath::Lerp(BladeDirection(Forward, 1.f), Rest, Progress).GetSafeNormal();
-        }
         Base = Origin + Direction * HiltDistance;
     }
     Tip = Base + Direction * (GetReach() - HiltDistance);
@@ -424,8 +420,9 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
     {
         const float Alpha = static_cast<float>(Index) / Steps;
         const FVector Origin = FMath::Lerp(Start, EndOrigin, Alpha);
-        const FVector Direction = BladeDirection(SwingForward, FMath::Lerp(From, To, Alpha));
-        GetWorld()->SweepMultiByObjectType(Hits, Origin + Direction * HiltDistance, Origin + Direction * GetReach(),
+        FVector Base, Tip;
+        BladeSegment(Origin, FMath::Lerp(From, To, Alpha), Base, Tip);
+        GetWorld()->SweepMultiByObjectType(Hits, Base, Tip,
             FQuat::Identity, Pawns, FCollisionShape::MakeSphere(BladeRadius), Query);
         for (const FHitResult& Hit : Hits)
         {
@@ -448,7 +445,10 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
                 continue;
             }
             StruckActors.Add(Target);
-            ResolveContact(*Defender, StartOffset + Alpha * Seconds, false);
+            // An initial overlap doesn't have a unique surface impact point.
+            const FFFSwordContact Contact{Base, Tip, Hit.bStartPenetrating
+                ? FMath::ClosestPointOnSegment(Chest, Base, Tip) : FVector(Hit.ImpactPoint)};
+            ResolveContact(*Defender, StartOffset + Alpha * Seconds, &Contact);
             if (Phase != EFFCombatPhase::Active)
             {
                 return; // Parry or a gameplay callback interrupted this swing.
@@ -461,14 +461,18 @@ void UFFCombatComponent::ShockFloor(UFFCombatComponent& Target, float ContactOff
 {
     if (bSecondPhase && IsAlive() && !Target.bEnemy && Target.IsAlive() && ContactOffset >= 0.f)
     {
-        ResolveContact(Target, ContactOffset, true);
+        ResolveContact(Target, ContactOffset, nullptr);
     }
 }
 
-void UFFCombatComponent::ResolveContact(UFFCombatComponent& Defender, float ContactOffset, bool bFloorShock)
+void UFFCombatComponent::ResolveContact(UFFCombatComponent& Defender, float ContactOffset, const FFFSwordContact* Contact)
 {
     if (Defender.Phase == EFFCombatPhase::Paused) { return; }
-    const EFFCombatResult Result = Defender.ReceiveStrike(*this, ContactOffset, bFloorShock);
+    const EFFCombatResult Result = Defender.ReceiveStrike(*this, ContactOffset, Contact == nullptr);
+    if (Contact && Result != EFFCombatResult::Dodged)
+    {
+        Defender.OnSwordContact.Broadcast(Result, *Contact);
+    }
     OnCombatResult.Broadcast(this, &Defender, Result);
     Defender.OnCombatResult.Broadcast(this, &Defender, Result);
     if (Result == EFFCombatResult::Killed)

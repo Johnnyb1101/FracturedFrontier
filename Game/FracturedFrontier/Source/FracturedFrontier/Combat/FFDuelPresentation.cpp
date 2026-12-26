@@ -21,8 +21,9 @@ namespace
     const FName DefaultSlot(TEXT("DefaultSlot"));
     const FName ColorParameter(TEXT("Color"));
     constexpr float TrailLifetime = .095f;
-    constexpr float ImpactLifetime = .26f;
-    constexpr float BladeTip = 125.f;
+    constexpr double GuardOffset = 10.;
+    constexpr double BladeLength = 115.;
+    constexpr double PointLength = 20.;
 }
 
 UFFDuelPresentation::UFFDuelPresentation()
@@ -80,7 +81,7 @@ void UFFDuelPresentation::Initialize(UFFCombatComponent* InCombat, bool bInEnemy
     }
     BuildEffects();
 
-    Combat->OnCombatResult.AddUObject(this, &UFFDuelPresentation::OnCombatResult);
+    Combat->OnSwordContact.AddUObject(this, &UFFDuelPresentation::OnSwordContact);
     AddTickPrerequisiteComponent(Combat);
     AddTickPrerequisiteComponent(CharacterMesh);
     SetComponentTickEnabled(true);
@@ -151,11 +152,18 @@ void UFFDuelPresentation::BuildSword()
 
     // The grip is centered on the palm. The blade runs along local +X.
     const FRotator PointAlongX(-90., 0., 0.);
-    AddShape(*Sword, BoxShape, Edge, FVector(58., 0., 0.), FVector(96., 7.1, .85));
-    AddShape(*Sword, BoxShape, Blade, FVector(56., 0., 0.), FVector(94., 4.6, 1.8));
-    AddShape(*Sword, ConeShape, Edge, FVector(115., 0., 0.), FVector(1.7, 7.1, 20.), PointAlongX);
+    // The placeholder grip stays in the palm. Adjust only the steel beyond the crossguard.
+    Steel = NewObject<USceneComponent>(GetOwner());
+    AddVisual(*Steel, *Sword);
+    Steel->SetRelativeLocation(FVector(GuardOffset, 0., 0.));
+    AddShape(*Steel, BoxShape, Edge, FVector(48., 0., 0.), FVector(96., 7.1, .85));
+    AddShape(*Steel, BoxShape, Blade, FVector(46., 0., 0.), FVector(94., 4.6, 1.8));
+    // The cone's length runs along local Z. Keep it rigid, separate from the X-scaled blade.
+    SwordPoint = AddShape(*Sword, ConeShape, Edge, FVector(GuardOffset + BladeLength - PointLength * .5, 0., 0.),
+        FVector(1.7, 7.1, PointLength), PointAlongX);
+    PointRest = SwordPoint->GetRelativeLocation();
     AddShape(*Sword, BoxShape, Hilt, FVector(10., 0., 0.), FVector(8., 8.7, 3.8));
-    AddShape(*Sword, BoxShape, SwordInlay, FVector(39., 0., 0.), FVector(49., 1.3, 2.05));
+    AddShape(*Steel, BoxShape, SwordInlay, FVector(29., 0., 0.), FVector(49., 1.3, 2.05));
 
     for (const double Side : {-1., 1.})
     {
@@ -234,9 +242,9 @@ void UFFDuelPresentation::BuildEffects()
     };
 
     USceneComponent& Root = *GetOwner()->GetRootComponent();
-    SwordLight = AddLight(*Sword, 140.f);
+    SwordLight = AddLight(*Sword, 105.f);
     SwordLight->SetRelativeLocation(FVector(54., 0., 5.));
-    ImpactLight = AddLight(Root, 135.f);
+    ImpactLight = AddLight(Root, 100.f);
     ImpactLight->SetAbsolute(true, true, true);
     ImpactMaterial = MakeColor(FLinearColor(1.f, .52f, .12f));
     UMaterialInterface* TrailMaterial = MakeColor(FLinearColor::LerpUsingHSV(Accent, FLinearColor::White, .45f));
@@ -269,6 +277,7 @@ void UFFDuelPresentation::TickComponent(float DeltaTime, ELevelTick TickType, FA
         const float Progress = Combat->GetPhaseProgress();
         UpdateMontage(Phase, Progress, DeltaTime);
         SetFallen(Phase == EFFCombatPhase::Dead);
+        UpdateImpact(DeltaTime);
         UpdateSword(Phase, Progress);
         UpdateEffects(Phase, Progress, DeltaTime);
     }
@@ -314,12 +323,15 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     if (Combat->IsAttacking())
     {
         Pose = Combat->IsHeavyAttack() ? HeavyStrike : LightStrike;
-        // The early frames chamber the swing. Read each section against the combat clock.
+        // The light clip crosses the body earlier. Keep the hand on the weapon side
+        // until the active arc starts, then let it lead the point into the follow-through.
+        const float Draw = Combat->IsHeavyAttack() ? .34f : .23f;
+        const float Finish = Combat->IsHeavyAttack() ? .68f : .47f;
         switch (Phase)
         {
-        case EFFCombatPhase::Windup: Sample = FMath::Lerp(.06f, .34f, Progress); break;
-        case EFFCombatPhase::Active: Sample = FMath::Lerp(.34f, .68f, Progress); break;
-        default: Sample = FMath::Lerp(.68f, .96f, Progress); break;
+        case EFFCombatPhase::Windup: Sample = FMath::Lerp(.06f, Draw, Progress); break;
+        case EFFCombatPhase::Active: Sample = FMath::Lerp(Draw, Finish, Progress); break;
+        default: Sample = FMath::Lerp(Finish, .96f, Progress); break;
         }
     }
     else if (Phase == EFFCombatPhase::Guard)
@@ -363,38 +375,62 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
 
 void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
 {
+    const FVector Wrist = CharacterMesh->GetSocketLocation(RightHand);
+    const FVector Palm = CharacterMesh->DoesSocketExist(MiddleFinger)
+        ? FMath::Lerp(Wrist, CharacterMesh->GetSocketLocation(MiddleFinger), .57) : Wrist;
     const FQuat Facing = GetOwner()->GetActorQuat();
     const double Sway = FMath::Sin(GetWorld()->GetTimeSeconds() * 3.4) * .035;
-    FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway));
+    FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway)).GetSafeNormal();
+    double Length = GuardOffset + BladeLength;
     if (Combat->IsAttacking())
     {
-        FVector Base;
-        FVector Tip;
+        // Match the sampled tip exactly during the active arc, including the boss overhead.
+        FVector Base, Tip;
         Combat->GetBladeEndpoints(Base, Tip);
-        const FVector Swing = (Tip - Base).GetSafeNormal();
+        const FVector ToTip = Tip - Palm;
+        float Weight = 1.f;
         if (Phase == EFFCombatPhase::Windup)
         {
-            const double Lift = (Combat->IsHeavyAttack() ? .84 : .43) * FMath::Sin(Progress * UE_PI);
-            Direction = FMath::Lerp(Direction.GetSafeNormal(), Swing, Progress) + FVector::UpVector * Lift;
+            // Light sweeps draw wide. Heavy attacks rise early and hold before release.
+            const bool bHeavy = Combat->IsHeavyAttack();
+            const float Raise = FMath::SmoothStep(0.f, bHeavy ? .50f : .74f, Progress);
+            // An upright heavy tell stays clear of the player's diagonal guard.
+            const FVector Chamber = bHeavy ? FVector(.18, -.08, 1.) : FVector(.11, 1., .16);
+            Direction = FMath::Lerp(Direction, Facing.RotateVector(Chamber), Raise);
+            Weight = FMath::SmoothStep(bHeavy ? .76f : .64f, 1.f, Progress);
         }
         else if (Phase == EFFCombatPhase::Recovery)
         {
-            Direction = FMath::Lerp(Swing, Direction.GetSafeNormal(), Progress);
+            // Follow through low and only lift back to ready as control returns.
+            const FVector Low = Facing.RotateVector(FVector(.53, -.71, -.43));
+            Direction = FMath::Lerp(Low, Direction, FMath::SmoothStep(.38f, 1.f, Progress));
+            Weight = 1.f - FMath::SmoothStep(0.f, .40f, Progress);
         }
-        else
-        {
-            Direction = Swing;
-        }
+        Direction = FMath::Lerp(Direction, ToTip.GetSafeNormal(), Weight);
+        Length = FMath::Lerp(Length, ToTip.Size(), Weight);
     }
     else if (Phase == EFFCombatPhase::Guard)
     {
-        const FVector Guard = Facing.RotateVector(FVector(.35, -.64, Combat->IsParrying() ? .93 : .76));
-        Direction = FMath::Lerp(Direction, Guard, FMath::SmoothStep(0.f, .55f, Progress));
+        FVector Guard(.35, -.64, Combat->IsParrying() ? .93 : .76);
+        if (ImpactAge < ImpactDuration)
+        {
+            const double Recoil = FMath::Sin(UE_PI * ImpactAge / ImpactDuration);
+            if (ImpactResult == EFFCombatResult::Blocked) { Guard.X -= .58 * Recoil; }
+            if (ImpactResult == EFFCombatResult::Parried) { Guard.Y += 1.32 * Recoil; }
+        }
+        Direction = FMath::Lerp(Direction, Facing.RotateVector(Guard), FMath::SmoothStep(0.f, .45f, Progress));
     }
     else if (Phase == EFFCombatPhase::Dodge || Phase == EFFCombatPhase::Stagger)
     {
         const FVector Brace = Facing.RotateVector(FVector(-.38, .66, .37));
         Direction = FMath::Lerp(Direction, Brace, FMath::Sin(Progress * UE_PI));
+        if (Phase == EFFCombatPhase::Stagger && ImpactResult == EFFCombatResult::GuardBroken
+            && ImpactAge < ImpactDuration)
+        {
+            const float Drop = FMath::SmoothStep(0.f, .12f, Progress)
+                * (1.f - FMath::SmoothStep(.64f, 1.f, ImpactAge / ImpactDuration));
+            Direction = FMath::Lerp(Direction, Facing.RotateVector(FVector(-.2, .87, -.86)), Drop);
+        }
     }
     else if (Phase == EFFCombatPhase::Dead)
     {
@@ -402,45 +438,94 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
             FMath::SmoothStep(0.f, .65f, DeathTime));
     }
 
-    const FVector Wrist = CharacterMesh->GetSocketLocation(RightHand);
-    FVector Palm = Wrist;
-    if (CharacterMesh->DoesSocketExist(MiddleFinger))
-    {
-        Palm = FMath::Lerp(Wrist, CharacterMesh->GetSocketLocation(MiddleFinger), .57);
-    }
     Direction.Normalize();
     const FQuat Aim = FRotationMatrix::MakeFromXZ(Direction, FVector::UpVector).ToQuat();
     Sword->SetWorldLocationAndRotation(Palm, FQuat(Direction, .68) * Aim);
+    const double Shaft = Length - GuardOffset - PointLength;
+    Steel->SetRelativeScale3D(FVector(Shaft / (BladeLength - PointLength), 1., 1.));
+    SwordPoint->SetRelativeLocation(PointRest + FVector(Length - GuardOffset - BladeLength, 0., 0.));
 }
 
-void UFFDuelPresentation::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender,
-    EFFCombatResult Result)
+void UFFDuelPresentation::OnSwordContact(EFFCombatResult Result, const FFFSwordContact& Contact)
 {
-    if (Defender != Combat || Result == EFFCombatResult::Dodged || !Attacker || !Attacker->GetOwner())
-    {
-        return;
-    }
+    ImpactOrigin = Contact.ImpactPoint;
+    ImpactResult = Result;
+    ImpactAge = 0.f;
+    bFreshImpact = true;
 
-    const FVector From = (Attacker->GetOwner()->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
-    const FVector Across = FVector::CrossProduct(FVector::UpVector, From);
-    const bool bWeaponClash = Result == EFFCombatResult::Blocked || Result == EFFCombatResult::Parried
-        || Result == EFFCombatResult::GuardBroken;
-    const FLinearColor Color = Result == EFFCombatResult::Parried ? FLinearColor(.42f, .94f, 1.f)
-        : FLinearColor(1.f, .57f, .15f);
-    if (ImpactMaterial)
+    const FVector Incoming = (Contact.Tip - Contact.Base).GetSafeNormal();
+    const FVector Across = FVector::CrossProduct(FVector::UpVector, Incoming).GetSafeNormal();
+    const FVector Up = FVector::UpVector;
+    FLinearColor Color;
+    switch (Result)
     {
-        ImpactMaterial->SetVectorParameterValue(ColorParameter, Color);
+    case EFFCombatResult::Blocked:
+        Color = FLinearColor(.69f, .78f, 1.f);
+        ImpactDuration = .19f;
+        break;
+    case EFFCombatResult::Parried:
+        Color = FLinearColor(.06f, .94f, 1.f);
+        ImpactDuration = .32f;
+        break;
+    case EFFCombatResult::GuardBroken:
+        Color = FLinearColor(1.f, .085f, .018f);
+        ImpactDuration = .43f;
+        break;
+    default:
+        Color = FLinearColor(1.f, .46f, .08f);
+        ImpactDuration = .24f;
+        break;
     }
     ImpactLight->SetLightColor(Color);
+    if (ImpactMaterial) { ImpactMaterial->SetVectorParameterValue(ColorParameter, Color); }
 
-    ImpactOrigin = GetOwner()->GetActorLocation() + From * (bWeaponClash ? 51. : 33.) + FVector(0., 0., 24.);
     for (int32 Index = 0; Index < Sparks.Num(); ++Index)
     {
-        const double Spread = Index - 2.5;
-        SparkVelocities[Index] = Across * (Spread * 78.) + From * (70. + 18. * Index)
-            + FVector(0., 0., 115. + (Index % 3) * 58.);
+        const double Side = Index % 2 == 0 ? -1. : 1.;
+        const int32 Pair = Index / 2;
+        // A short horizontal deflection, radial parry, falling shards or rising hit spray.
+        if (Result == EFFCombatResult::Blocked)
+        {
+            SparkVelocities[Index] = Across * Side * (310. + Pair * 70.) + Up * (Pair * 52.) - Incoming * 95.;
+        }
+        else if (Result == EFFCombatResult::Parried)
+        {
+            const double Angle = 2. * UE_PI * Index / Sparks.Num();
+            SparkVelocities[Index] = (Across * FMath::Cos(Angle) + Up * FMath::Sin(Angle)) * 390. + Up * 70.;
+        }
+        else if (Result == EFFCombatResult::GuardBroken)
+        {
+            SparkVelocities[Index] = Across * Side * (100. + Pair * 94.) - Up * (180. - Pair * 74.);
+        }
+        else
+        {
+            SparkVelocities[Index] = Across * ((Index - 2.5) * 125.) + Up * (165. + Pair * 112.) - Incoming * 80.;
+        }
     }
-    ImpactAge = 0.f;
+}
+
+void UFFDuelPresentation::UpdateImpact(float DeltaTime)
+{
+    if (ImpactAge >= ImpactDuration) { return; }
+    // Never age a brand-new contact by a hitch which occurred before it was displayed.
+    ImpactAge += bFreshImpact ? 0.f : DeltaTime;
+    bFreshImpact = false;
+    const float Strength = FMath::Max(1.f - ImpactAge / ImpactDuration, 0.f);
+    ImpactLight->SetWorldLocation(ImpactOrigin);
+    ImpactLight->SetIntensity(1250.f * Strength * Strength);
+    ImpactLight->SetVisibility(Strength > 0.f);
+    const FVector Gravity(0., 0., -590.);
+    const bool bBreak = ImpactResult == EFFCombatResult::GuardBroken;
+    for (int32 Index = 0; Index < Sparks.Num(); ++Index)
+    {
+        const FVector Velocity = SparkVelocities[Index] + Gravity * ImpactAge;
+        const FVector Location = ImpactOrigin + SparkVelocities[Index] * ImpactAge
+            + Gravity * (.5 * FMath::Square(ImpactAge));
+        UStaticMeshComponent* Spark = Sparks[Index];
+        Spark->SetWorldLocationAndRotation(Location, Velocity.Rotation());
+        Spark->SetWorldScale3D((bBreak ? FVector(.21, .061, .045) : FVector(.18, .029, .029)) * Strength);
+        Spark->SetVisibility(Strength > 0.f);
+    }
 }
 
 void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, float DeltaTime)
@@ -449,11 +534,11 @@ void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, fl
     FLinearColor GlowColor = Accent;
     if (Phase == EFFCombatPhase::Windup)
     {
-        Glow = FMath::Lerp(180.f, Combat->IsHeavyAttack() ? 2800.f : 1450.f, Progress * Progress);
+        Glow = FMath::Lerp(90.f, Combat->IsHeavyAttack() ? 1550.f : 840.f, Progress * Progress);
     }
     else if (Phase == EFFCombatPhase::Active)
     {
-        Glow = 950.f * (1.f - Progress);
+        Glow = 660.f * (1.f - Progress);
     }
     else if (Combat->IsParrying())
     {
@@ -465,7 +550,7 @@ void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, fl
     SwordLight->SetVisibility(Glow > 1.f);
     if (SwordInlay)
     {
-        SwordInlay->SetVectorParameterValue(ColorParameter, FMath::Lerp(Accent, GlowColor * 1.5f, Glow / 2800.f));
+        SwordInlay->SetVectorParameterValue(ColorParameter, FMath::Lerp(Accent, GlowColor * 1.5f, Glow / 1550.f));
     }
 
     for (int32 Index = 0; Index < Trail.Num(); ++Index)
@@ -476,7 +561,8 @@ void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, fl
             Trail[Index]->SetVisibility(TrailAges[Index] < TrailLifetime);
         }
     }
-    const FVector Tip = Sword->GetComponentTransform().TransformPosition(FVector(BladeTip, 0., 0.));
+    const FVector Tip = Steel->GetComponentTransform().TransformPosition(FVector(BladeLength - PointLength, 0., 0.))
+        + Sword->GetForwardVector() * PointLength;
     const FVector Sweep = Tip - PreviousTip;
     if (Phase == EFFCombatPhase::Active && bTrackingTip && Sweep.SizeSquared() > FMath::Square(3.))
     {
@@ -487,35 +573,15 @@ void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, fl
         TrailAges[NextTrail] = 0.f;
         NextTrail = (NextTrail + 1) % Trail.Num();
     }
-    bTrackingTip = Phase == EFFCombatPhase::Active;
+    bTrackingTip = Phase == EFFCombatPhase::Active || Phase == EFFCombatPhase::Windup;
     PreviousTip = Tip;
-
-    if (ImpactAge < ImpactLifetime)
-    {
-        ImpactAge += DeltaTime;
-        const float Strength = FMath::Max(1.f - ImpactAge / ImpactLifetime, 0.f);
-        ImpactLight->SetWorldLocation(ImpactOrigin);
-        ImpactLight->SetIntensity(2100.f * Strength * Strength);
-        ImpactLight->SetVisibility(Strength > 0.f);
-        for (int32 Index = 0; Index < Sparks.Num(); ++Index)
-        {
-            const FVector Gravity(0., 0., -590.);
-            const FVector Velocity = SparkVelocities[Index] + Gravity * ImpactAge;
-            const FVector Location = ImpactOrigin + SparkVelocities[Index] * ImpactAge
-                + Gravity * (.5 * FMath::Square(ImpactAge));
-            UStaticMeshComponent* Spark = Sparks[Index];
-            Spark->SetWorldLocationAndRotation(Location, Velocity.Rotation());
-            Spark->SetWorldScale3D(FVector(.075, .015, .015) * Strength);
-            Spark->SetVisibility(Strength > 0.f);
-        }
-    }
 }
 
 void UFFDuelPresentation::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     if (IsValid(Combat))
     {
-        Combat->OnCombatResult.RemoveAll(this);
+        Combat->OnSwordContact.RemoveAll(this);
     }
     if (IsValid(CharacterMesh))
     {

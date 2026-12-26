@@ -16,6 +16,7 @@ class UStaticMesh;
 class UStaticMeshComponent;
 enum class EFFCombatPhase : uint8;
 enum class EFFCombatResult : uint8;
+struct FFFSwordContact;
 
 /** Hand-mounted weapons and animation cues driven by the local duel's combat phases. */
 UCLASS()
@@ -33,6 +34,9 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFSwordPresentationTest;
+#endif
     void BuildSword();
     void BuildEnemyArmor();
     void BuildEffects();
@@ -45,11 +49,14 @@ private:
     void SetFallen(bool bFallen);
     void UpdateSword(EFFCombatPhase Phase, float Progress);
     void UpdateEffects(EFFCombatPhase Phase, float Progress, float DeltaTime);
-    void OnCombatResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender, EFFCombatResult Result);
+    void OnSwordContact(EFFCombatResult Result, const FFFSwordContact& Contact);
+    void UpdateImpact(float DeltaTime);
 
     UPROPERTY() TObjectPtr<UFFCombatComponent> Combat;
     UPROPERTY() TObjectPtr<USkeletalMeshComponent> CharacterMesh;
     UPROPERTY() TObjectPtr<USceneComponent> Sword;
+    UPROPERTY() TObjectPtr<USceneComponent> Steel;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> SwordPoint;
     UPROPERTY() TObjectPtr<UPointLightComponent> SwordLight;
     UPROPERTY() TObjectPtr<UPointLightComponent> ImpactLight;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SwordInlay;
@@ -76,12 +83,16 @@ private:
     TArray<float> TrailAges;
     FVector ImpactOrigin = FVector::ZeroVector;
     FVector PreviousTip = FVector::ZeroVector;
+    FVector PointRest = FVector::ZeroVector;
     FLinearColor Accent = FLinearColor::White;
     float DeathTime = 0.f;
     FTransform MeshRest;
     FName MeshProfile;
     bool bSimulatingFall = false;
+    EFFCombatResult ImpactResult{};
     float ImpactAge = 1.f;
+    float ImpactDuration = 0.f;
+    bool bFreshImpact = false;
     int32 NextTrail = 0;
     bool bTrackingTip = false;
     bool bEnemy = false;
