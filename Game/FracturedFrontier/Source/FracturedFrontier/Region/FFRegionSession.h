@@ -37,6 +37,7 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FFFPracticePlayTest;
     friend class FFFBossRecoveryTest;
     friend class FFFBossPlayTest;
     friend class FFFNightPlayTest;
@@ -108,6 +109,30 @@ private:
     bool bRollRequested = false;
     bool bAtForge = false;
     bool bReady = false;
+
+#if UE_BUILD_DEVELOPMENT
+    bool bPracticeMenu = false;
+    bool bPracticing = false;
+    bool bPracticeBoss = false;
+    int32 PracticeQuality = 1;
+    FTransform JourneyPose;
+    FRotator JourneyCamera;
+    FString PracticeNote;
+    void PracticeKey(FKey Key);
+    void SetPracticeMenu(bool bOpen);
+    void StartPractice(bool bBoss);
+    void UpdatePractice(float DeltaSeconds);
+    void LeavePractice();
+    void RefreshPractice();
+#endif
+    bool JourneySuspended() const
+    {
+#if UE_BUILD_DEVELOPMENT
+        return bPracticeMenu || bPracticing;
+#else
+        return false;
+#endif
+    }
 
     static bool ValidateSites(TConstArrayView<AFFWorkshopSite*> Candidates, bool bLegacy = false);
     bool InReach(const AActor& Site) const;

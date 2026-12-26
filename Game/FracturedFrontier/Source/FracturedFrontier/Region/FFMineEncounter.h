@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
+#include "Inventory/FFInventory.h"
 #include "Region/FFBellCourt.h"
 #include "FFMineEncounter.generated.h"
 
@@ -26,6 +27,12 @@ public:
     UFFMineEncounter();
     void Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState);
     void SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor);
+    const FFFInventory& GetCombatInventory() const;
+#if UE_BUILD_DEVELOPMENT
+    bool EquipPracticeSword(int32 Quality);
+    void RefillPracticeVitals();
+    void EndPractice();
+#endif
     bool Start(bool bNight = false);
     bool StartBoss();
     bool IsBoss() const { return bFighting && bBossFight; }
@@ -55,6 +62,10 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+#if UE_BUILD_DEVELOPMENT
+    TOptional<FFFInventory> PracticeItems;
+#endif
+    FFFInventory& EditCombatInventory();
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFCombatFollowUpTest;
 #endif

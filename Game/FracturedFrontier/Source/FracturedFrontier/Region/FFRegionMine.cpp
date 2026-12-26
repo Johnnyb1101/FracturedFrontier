@@ -45,6 +45,7 @@ bool AFFRegionSession::AtLocker() const
 
 void AFFRegionSession::Checkpoint(const FString& Message)
 {
+    if (JourneySuspended()) { return; }
     TransitionFrame = GFrameCounter;
     // A final blow or interaction can land mid-jump. Only serialize a settled position.
     if (!Player->GetCharacterMovement()->IsMovingOnGround() || !IsSafePosition(Player->GetActorLocation()))
