@@ -132,6 +132,8 @@ private:
     bool bBellbreaker = false;
     bool bSecondPhase = false;
     bool bParryReady = false;
+    double GuardTickTime = -1.;
+    float GuardAgeAtFrameStart = 0.f;
 
     EFFCombatPhase Phase = EFFCombatPhase::Idle;
     float PhaseTime = 0.f;

@@ -25,14 +25,14 @@ namespace
     constexpr FFFSwordStrike BellOverhead{1.35f, .26f, 1.60f, 31.f, 28.f};
     constexpr float ShockDamage = 18.f;
     constexpr float GuardCost = 5.f;
-    constexpr float ParryWindow = .20f;
+    constexpr float ParryWindow = .24f;
     constexpr float DodgeCost = 28.f;
     constexpr double SprintCostPerSecond = 5.;
     constexpr float DodgeDuration = .40f;
     constexpr float DodgeDistance = 180.f;
     constexpr float DodgeRecovery = .20f;
     // Accumulating frame deltas as floats can undershoot an exact boundary by a fraction of a microsecond.
-    constexpr float DodgeClockTolerance = .0000005f;
+    constexpr float PhaseClockTolerance = .0000005f;
     constexpr float BladeRadius = 10.f;
     constexpr float HalfArc = 60.f;
     constexpr float HiltDistance = 40.f;
@@ -40,7 +40,12 @@ namespace
 
     bool InDodgeWindow(float Age)
     {
-        return Age + DodgeClockTolerance >= .04f && Age + DodgeClockTolerance < .28f;
+        return Age + PhaseClockTolerance >= .04f && Age + PhaseClockTolerance < .28f;
+    }
+
+    bool InParryWindow(float Age)
+    {
+        return Age + PhaseClockTolerance >= 0.f && Age + PhaseClockTolerance < ParryWindow;
     }
 
     bool CanMoveRoll(const ACharacter& Character)
@@ -239,6 +244,7 @@ bool UFFCombatComponent::StartGuard()
     }
     Spend(GuardCost);
     EnterPhase(EFFCombatPhase::Guard);
+    GuardTickTime = -1.;
     bParryReady = ParryCooldown <= 0.f;
     if (bParryReady)
     {
@@ -257,7 +263,7 @@ void UFFCombatComponent::StopGuard()
 
 bool UFFCombatComponent::IsParrying() const
 {
-    return IsGuarding() && bParryReady && PhaseTime < ParryWindow;
+    return IsGuarding() && bParryReady && InParryWindow(PhaseTime);
 }
 
 bool UFFCombatComponent::TryDodge(FVector WorldDirection)
@@ -356,6 +362,11 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
         DodgeTickTime = GetWorld()->GetTimeSeconds();
         DodgeAgeAtFrameStart = PhaseTime;
     }
+    else if (IsGuarding())
+    {
+        GuardTickTime = GetWorld()->GetTimeSeconds();
+        GuardAgeAtFrameStart = PhaseTime;
+    }
     // Consume each crossed phase, even when the whole active window falls between frames.
     const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
     float Remaining = DeltaTime;
@@ -377,7 +388,7 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
             MoveRoll(Step);
         }
 
-        const float Tolerance = IsRollCommitted() ? DodgeClockTolerance : 0.f;
+        const float Tolerance = IsRollCommitted() ? PhaseClockTolerance : 0.f;
         if (PhaseDuration > 0.f && PhaseTime + Tolerance >= PhaseDuration)
         {
             const FFFSwordStrike& Attack = Strike(bHeavyAttack);
@@ -512,9 +523,10 @@ void UFFCombatComponent::ResolveContact(UFFCombatComponent& Defender, float Cont
 EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, float ContactOffset, bool bFloorShock)
 {
     HealthDelay = 7.f;
-    // A radial sample can precede the end of a long frame by an entire dodge window.
+    // A radial sample can precede the end of a long frame by an entire protection window.
     // If the defender has yet to tick this frame, PhaseTime is still its starting age.
-    const bool bRolledThisFrame = DodgeTickTime == GetWorld()->GetTimeSeconds();
+    const double FrameTime = GetWorld()->GetTimeSeconds();
+    const bool bRolledThisFrame = DodgeTickTime == FrameTime;
     const float RollAge = bRolledThisFrame ? DodgeAgeAtFrameStart : PhaseTime;
     if ((bRolledThisFrame || IsDodging()) && InDodgeWindow(RollAge + ContactOffset))
     {
@@ -523,7 +535,8 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
     const FVector Incoming = (Source.GetOwner()->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
     if (!bFloorShock && IsGuarding() && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
     {
-        if (IsParrying())
+        const float GuardAge = GuardTickTime == FrameTime ? GuardAgeAtFrameStart : PhaseTime;
+        if (bParryReady && InParryWindow(GuardAge + ContactOffset))
         {
             bParryReady = false;
             Source.Interrupt(1.10f);

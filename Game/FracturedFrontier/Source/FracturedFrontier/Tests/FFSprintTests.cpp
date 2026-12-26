@@ -58,11 +58,14 @@ bool FFFSprintTest::RunTest(const FString& Parameters)
     Combat->ResetCombat();
     Combat->DrainSprintStamina(15.f);
     TestTrue(TEXT("Guard with 27 stamina"), Combat->StartGuard());
+    Tick(.21f);
+    TestTrue(TEXT("Original parry is still open at 210 ms"), Combat->IsParrying());
     TestFalse(TEXT("Unaffordable roll fails"), Combat->TryDodge(FVector::ForwardVector));
     TestTrue(TEXT("Guard and original parry remain active"), Combat->IsGuarding() && Combat->IsParrying());
     TestEqual(TEXT("Only the guard was charged"), Combat->GetStamina(), 22.f);
-    Tick(.21f);
-    TestFalse(TEXT("Failed roll cannot refresh parry"), Combat->IsParrying());
+    Tick(.031f);
+    TestTrue(TEXT("At 241 ms guard remains and the failed roll did not refresh parry"),
+        Combat->IsGuarding() && !Combat->IsParrying());
 
     Combat->SetBonuses(0.f, 3.f);
     Combat->ResetCombat();

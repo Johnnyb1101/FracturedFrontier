@@ -6,6 +6,8 @@
 
 class UAnimMontage;
 class UAnimSequence;
+class UAnimSequenceBase;
+class UFFGuardSequence;
 class UFFCombatComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
@@ -74,9 +76,9 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> ShapeMaterial;
     UPROPERTY() TObjectPtr<UAnimSequence> LightStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> HeavyStrike;
-    UPROPERTY() TObjectPtr<UAnimSequence> GuardPose;
+    UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> GuardPose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
-    UPROPERTY() TObjectPtr<UAnimSequence> CurrentPose;
+    UPROPERTY() TObjectPtr<UAnimSequenceBase> CurrentPose;
     UPROPERTY() TObjectPtr<UAnimMontage> CurrentMontage;
 
     TArray<FVector> SparkVelocities;

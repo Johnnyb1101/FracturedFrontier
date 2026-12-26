@@ -84,6 +84,13 @@ namespace
             Combat->TickComponent(Seconds, LEVELTICK_All, &Combat->PrimaryComponentTick);
         }
 
+        void AdvanceFrame(float Seconds, bool bPlayerFirst)
+        {
+            World->TimeSeconds += Seconds;
+            Advance(bPlayerFirst ? Player : Enemy, Seconds);
+            Advance(bPlayerFirst ? Enemy : Player, Seconds);
+        }
+
         static double CapsuleRadius(UFFCombatComponent* Combat)
         {
             return CastChecked<ACharacter>(Combat->GetOwner())->GetCapsuleComponent()->GetScaledCapsuleRadius();
@@ -199,9 +206,10 @@ bool FFFSwordContactOutcomesTest::RunTest(const FString& Parameters)
     Duel.ExpectContact(*this, TEXT("Lethal sword hit"), false, EFFCombatResult::Killed);
 
     Duel.Reset();
-    TestTrue(TEXT("Guard opens within the parry window"), Duel.Player->StartGuard());
     TestTrue(TEXT("Parried sword attack starts"), Duel.Enemy->TryAttack());
-    Duel.Advance(Duel.Enemy, 1.f);
+    Duel.Advance(Duel.Enemy, .69f);
+    TestTrue(TEXT("Guard opens within the parry window"), Duel.Player->StartGuard());
+    Duel.AdvanceFrame(.12f, true);
     Duel.ExpectContact(*this, TEXT("Parry"), true, EFFCombatResult::Parried);
 
     Duel.Reset();
@@ -216,6 +224,58 @@ bool FFFSwordContactOutcomesTest::RunTest(const FString& Parameters)
         const bool bGuardBroken = Swing == 2;
         Duel.ExpectContact(*this, bGuardBroken ? TEXT("Guard break") : TEXT("Block"), true,
             bGuardBroken ? EFFCombatResult::GuardBroken : EFFCombatResult::Blocked);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFSwordContactParryTimingTest, "FracturedFrontier.Combat.SwordContact.ParryTiming",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFSwordContactParryTimingTest::RunTest(const FString& Parameters)
+{
+    FFFSwordDuel Duel;
+    if (!Duel.Initialize(*this)) { return false; }
+
+    // Place the defender on the first active blade pose so the contact time is the windup end
+    // at every frame rate. Later samples on the arc can vary with sweep subdivision.
+    const FVector EnemyLocation = FVector::ForwardVector.RotateAngleAxis(60., FVector::UpVector) * 110.;
+    for (bool bBellbreaker : {false, true})
+    {
+        if (bBellbreaker)
+        {
+            Duel.Enemy->ConfigureBellbreaker();
+        }
+        const float Windup = bBellbreaker ? .65f : .70f;
+        for (int32 Milliseconds : {0, 239, 240, 241})
+        {
+            const float GuardAgeAtContact = Milliseconds / 1000.f;
+            const bool bExpectedParry = Milliseconds < 240;
+            for (int32 Rate : {30, 60, 120, 0})
+            {
+                const float Step = Rate ? 1.f / Rate : .5f;
+                const FString Timing = Rate ? FString::Printf(TEXT("%d FPS"), Rate) : TEXT("500 ms hitch");
+                for (bool bPlayerFirst : {false, true})
+                {
+                    const FString Case = FString::Printf(TEXT("%s blade at %d ms, %s, %s first"),
+                        bBellbreaker ? TEXT("Bellbreaker") : TEXT("Warden"), Milliseconds, *Timing,
+                        bPlayerFirst ? TEXT("defender") : TEXT("attacker"));
+                    Duel.Reset(EnemyLocation);
+                    TestTrue(Case + TEXT(" starts the swing"), Duel.Enemy->TryAttack());
+                    Duel.AdvanceFrame(Windup - GuardAgeAtContact, bPlayerFirst);
+                    TestTrue(Case + TEXT(" raises guard before contact"),
+                        Duel.Results.IsEmpty() && Duel.Player->StartGuard());
+                    for (int32 Frame = 0; Frame < FMath::CeilToInt32(.3f / Step); ++Frame)
+                    {
+                        Duel.AdvanceFrame(Step, bPlayerFirst);
+                    }
+                    Duel.ExpectContact(*this, *Case, true,
+                        bExpectedParry ? EFFCombatResult::Parried : EFFCombatResult::Blocked);
+                    TestEqual(Case + TEXT(" stamina after contact"), Duel.Player->GetStamina(), bExpectedParry ? 95.f : 73.f);
+                    TestEqual(Case + TEXT(" interrupts only when parried"),
+                        Duel.Enemy->GetPhase() == EFFCombatPhase::Stagger, bExpectedParry);
+                }
+            }
+        }
     }
     return true;
 }
