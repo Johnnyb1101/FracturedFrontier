@@ -4,6 +4,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Combat/FFCombatComponent.h"
+#include "Combat/FFGuardSequence.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -42,8 +43,6 @@ UFFDuelPresentation::UFFDuelPresentation()
         "/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Heavy(TEXT(
         "/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack"));
-    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Guard(TEXT(
-        "/Game/Characters/Mannequins/Anims/Pistol/MF_Pistol_Idle_ADS.MF_Pistol_Idle_ADS"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Stagger(TEXT(
         "/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01"));
 
@@ -54,7 +53,6 @@ UFFDuelPresentation::UFFDuelPresentation()
     ShapeMaterial = Material.Object;
     LightStrike = Light.Object;
     HeavyStrike = Heavy.Object;
-    GuardPose = Guard.Object;
     StaggerPose = Stagger.Object;
 }
 
@@ -318,7 +316,7 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     }
 
     DeathTime = Phase == EFFCombatPhase::Dead ? DeathTime + DeltaTime : 0.f;
-    UAnimSequence* Pose = nullptr;
+    UAnimSequenceBase* Pose = nullptr;
     float Sample = 0.f;
     if (Combat->IsAttacking())
     {
@@ -336,6 +334,12 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     }
     else if (Phase == EFFCombatPhase::Guard)
     {
+        if (!GuardPose) { GuardPose = UFFGuardSequence::Create(this); }
+        if (GuardPose)
+        {
+            const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
+            GuardPose->Advance(Velocity, DeltaTime, CurrentPose != GuardPose);
+        }
         Pose = GuardPose;
         Sample = .23f + .10f * FMath::Sin(GetWorld()->GetTimeSeconds() * 2.7f);
     }
