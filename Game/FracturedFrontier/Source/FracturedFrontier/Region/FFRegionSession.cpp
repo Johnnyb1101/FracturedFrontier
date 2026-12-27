@@ -971,6 +971,12 @@ void AFFRegionSession::Load(bool bRecovery)
     {
         Notify(TEXT("Recovered the last intact save"));
     }
+#if UE_BUILD_DEVELOPMENT
+    else if (!bRecovery && Progress.bBellSeal)
+    {
+        Notify(TEXT("Journey restored. Bellbreaker defeated.   [ M ] then [ 2 ]   Practice"));
+    }
+#endif
     else
     {
         Notify(bRecovery ? TEXT("Recovery restored   /   Checkpoints stay in this copy until K") : TEXT("Journey restored"));

@@ -26,7 +26,7 @@ void AFFRegionSession::ChallengeBoss()
     CloseMenu();
     if (!Save(bCheckpointRecovery))
     {
-        Notify(TEXT("Cannot start the fight   /   ") + Feedback);
+        Notify(TEXT("Story fight blocked   /   ") + Feedback);
         return;
     }
     if (!Mine->StartBoss())
@@ -176,9 +176,16 @@ void AFFRegionSession::DescribeBoss(FFFRegionView& View) const
     {
         View.Conditions = Progress.bBellSeal ? TEXT("Bell Seal recovered    /    [ P ]")
             : TEXT("Find the gold circle at the entrance");
-        if (!Progress.bBellSeal && AtBell() && !bSpecialties && !Mine->IsRolling() && View.Hint.IsEmpty())
+        if (AtBell() && !bSpecialties && !Mine->IsRolling() && View.Hint.IsEmpty())
         {
-            View.Hint = TEXT("[ F ]   Challenge the Bellbreaker");
+#if UE_BUILD_DEVELOPMENT
+            View.Conditions = Progress.bBellSeal ? TEXT("Bellbreaker defeated") : TEXT("Practice leaves your save unchanged");
+            View.Hint = Progress.bBellSeal
+                ? TEXT("[ M ] then [ 2 ]   Practice the Bellbreaker")
+                : TEXT("[ F ]   Story fight      /      [ M ] then [ 2 ]   Practice");
+#else
+            if (!Progress.bBellSeal) { View.Hint = TEXT("[ F ]   Challenge the Bellbreaker"); }
+#endif
         }
     }
     else if (P.X > 1100. && P.X < 3800. && !Progress.bBellSeal)
