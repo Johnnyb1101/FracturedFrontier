@@ -23,13 +23,9 @@ namespace
     constexpr double EastExitX = 6800.;
     constexpr double GalleryHalfWidth = 1060.;
 
-    UFFCombatComponent* EquipCombat(ACharacter& Fighter, bool bEnemy)
+    UFFCombatComponent* EquipCombat(ACharacter& Fighter)
     {
         auto* Combat = NewObject<UFFCombatComponent>(&Fighter, NAME_None, RF_Transient);
-        if (bEnemy)
-        {
-            Combat->ConfigureEnemy();
-        }
         Combat->RegisterComponent();
         return Combat;
     }
@@ -69,7 +65,7 @@ void UFFMineEncounter::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFP
 {
     Player = &LocalPlayer;
     State = &LocalState;
-    PlayerCombat = EquipCombat(LocalPlayer, false);
+    PlayerCombat = EquipCombat(LocalPlayer);
     PlayerCombat->AddTickPrerequisiteActor(GetOwner());
     RollPresentation = UFFRollPresentation::Create(*PlayerCombat);
     PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnCombatResult);
@@ -202,8 +198,9 @@ bool UFFMineEncounter::StartFight(bool bNight, bool bBoss)
     EnemyMovement->MaxWalkSpeed = EnemySpeed;
     EnemyMovement->bOrientRotationToMovement = false;
     EnemyMovement->AddTickPrerequisiteActor(GetOwner());
-    EnemyCombat = EquipCombat(*Enemy.Get(), true);
+    EnemyCombat = EquipCombat(*Enemy.Get());
     if (bBoss) { EnemyCombat->ConfigureBellbreaker(); }
+    else { EnemyCombat->ConfigureWarden(); }
     EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
     ShowCombat(*Enemy.Get(), EnemyCombat, true);
 

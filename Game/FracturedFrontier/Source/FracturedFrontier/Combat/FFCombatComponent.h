@@ -39,7 +39,8 @@ public:
     UFFCombatComponent();
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
-    void ConfigureEnemy() { bEnemy = true; }
+    void ConfigureEnemy() { Fighter = EFighter::Duelist; }
+    void ConfigureWarden() { Fighter = EFighter::Warden; }
     void ConfigureBellbreaker();
     bool IsSecondPhase() const { return bSecondPhase; }
     void ResumeAfterFracture();
@@ -64,7 +65,7 @@ public:
     float GetMaxHealth() const { return MaxHealth; }
     float GetStamina() const { return static_cast<float>(Stamina); }
     float GetMaxStamina() const { return MaxStamina; }
-    float GetReach() const { return bEnemy ? 155.f : 160.f; }
+    float GetReach() const { return IsEnemy() ? 155.f : 160.f; }
     float GetAttackCost(bool bHeavy) const;
     EFFCombatPhase GetPhase() const { return Phase; }
     float GetPhaseProgress() const;
@@ -128,8 +129,10 @@ private:
     float StaminaDelay = 0.f;
     float HealthDelay = 0.f;
     float ParryCooldown = 0.f;
-    bool bEnemy = false;
-    bool bBellbreaker = false;
+    enum class EFighter : uint8 { Player, Duelist, Warden, Bellbreaker };
+    EFighter Fighter = EFighter::Player;
+    bool IsEnemy() const { return Fighter != EFighter::Player; }
+    bool IsBellbreaker() const { return Fighter == EFighter::Bellbreaker; }
     bool bSecondPhase = false;
     bool bParryReady = false;
     double GuardTickTime = -1.;

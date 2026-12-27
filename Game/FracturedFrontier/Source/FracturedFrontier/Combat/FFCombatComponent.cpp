@@ -63,7 +63,7 @@ UFFCombatComponent::UFFCombatComponent()
 
 void UFFCombatComponent::ConfigureBellbreaker()
 {
-    bEnemy = bBellbreaker = true;
+    Fighter = EFighter::Bellbreaker;
     MaxHealth = 200.f;
     ResetCombat();
 }
@@ -72,7 +72,7 @@ void UFFCombatComponent::ResumeAfterFracture()
 {
     if (Phase == EFFCombatPhase::Paused)
     {
-        bSecondPhase = bBellbreaker;
+        bSecondPhase = IsBellbreaker();
         EnterPhase(EFFCombatPhase::Idle);
     }
 }
@@ -80,7 +80,7 @@ void UFFCombatComponent::ResumeAfterFracture()
 void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const
 {
     // Only the boss's overhead uses a vertical arc.
-    const FVector Axis = bBellbreaker && IsHeavyAttack()
+    const FVector Axis = IsBellbreaker() && IsHeavyAttack()
         ? FVector::CrossProduct(SwingForward, FVector::UpVector) : FVector::UpVector;
     const FVector Direction = SwingForward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
     Base = Origin + Direction * HiltDistance;
@@ -89,11 +89,11 @@ void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVecto
 
 const FFFSwordStrike& UFFCombatComponent::Strike(bool bHeavy) const
 {
-    if (bBellbreaker)
+    if (IsBellbreaker())
     {
         return bHeavy ? BellOverhead : BellSweep;
     }
-    if (bEnemy)
+    if (IsEnemy())
     {
         return bHeavy ? EnemyHeavy : EnemyLight;
     }
@@ -127,7 +127,7 @@ void UFFCombatComponent::ResetCombat(float NewHealth)
     EnterPhase(EFFCombatPhase::Idle);
     Health = NewHealth < 0.f ? MaxHealth : NewHealth == 0.f ? 1.f : FMath::Min(NewHealth, MaxHealth);
     bSecondPhase = false;
-    if (bBellbreaker) { Health = FMath::Max(Health, MaxHealth * .5f); }
+    if (IsBellbreaker()) { Health = FMath::Max(Health, MaxHealth * .5f); }
     Stamina = MaxStamina;
     StaminaDelay = ParryCooldown = 0.f;
     HealthDelay = 7.f;
@@ -343,7 +343,7 @@ void UFFCombatComponent::AdvanceClocks(float Seconds)
         const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
         Stamina = FMath::Min<double>(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
         const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
-        if (!bBellbreaker)
+        if (!IsBellbreaker())
         {
             Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
         }
@@ -471,7 +471,7 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
                 continue;
             }
             auto* Defender = Target->FindComponentByClass<UFFCombatComponent>();
-            if (!IsValid(Defender) || !Defender->IsAlive() || Defender->bEnemy == bEnemy)
+            if (!IsValid(Defender) || !Defender->IsAlive() || Defender->IsEnemy() == IsEnemy())
             {
                 continue;
             }
@@ -498,7 +498,7 @@ void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOr
 
 void UFFCombatComponent::ShockFloor(UFFCombatComponent& Target, float ContactOffset)
 {
-    if (bSecondPhase && IsAlive() && !Target.bEnemy && Target.IsAlive() && ContactOffset >= 0.f)
+    if (bSecondPhase && IsAlive() && !Target.IsEnemy() && Target.IsAlive() && ContactOffset >= 0.f)
     {
         ResolveContact(Target, ContactOffset, nullptr);
     }
@@ -552,7 +552,7 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
     }
 
     const float Damage = bFloorShock ? ShockDamage : Source.Strike(Source.IsHeavyAttack()).Damage + Source.BonusDamage;
-    if (bBellbreaker && !bSecondPhase && Health - Damage <= MaxHealth * .5f)
+    if (IsBellbreaker() && !bSecondPhase && Health - Damage <= MaxHealth * .5f)
     {
         // Cancel both actions inside the contact callback, before either clock can advance again.
         Health = MaxHealth * .5f;
@@ -566,10 +566,11 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
         EnterPhase(EFFCombatPhase::Dead);
         return EFFCombatResult::Killed;
     }
-    // Parrying can still interrupt the boss. Ordinary hits leave its recovery window intact.
-    if (!bBellbreaker)
+    // Light hits must not reset the Warden's attack delay, swing or existing parry opening.
+    const bool bHeavyStrike = !bFloorShock && Source.IsHeavyAttack();
+    if (!IsBellbreaker() && (Fighter != EFighter::Warden || bHeavyStrike))
     {
-        Interrupt(!bFloorShock && Source.IsHeavyAttack() ? .52f : .35f);
+        Interrupt(bHeavyStrike ? .52f : .35f);
     }
     return EFFCombatResult::Hit;
 }
