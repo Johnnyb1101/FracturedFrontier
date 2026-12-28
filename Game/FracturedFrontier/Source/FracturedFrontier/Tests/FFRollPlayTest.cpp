@@ -203,8 +203,9 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
             const double T = Combat.GetPhaseProgress();
             const double ExpectedTravel = 180. * T + 144. * T * FMath::Square(1. - T);
             bTravelLocked &= PlanarDelta.Equals(Diagonal * ExpectedTravel, 5.);
-            // Compare each sample to the arc so a frame need not land exactly at the peak.
-            const double ExpectedLift = FMath::Max(0., 30. * (1. - FMath::Square((12. * T - 4.) / 3.)));
+            // The arc spans frames 1 through 8 at 30 Hz during the 0.4 s travel.
+            const double Frame = .4 * T * 30.;
+            const double ExpectedLift = FMath::Max(0., 45. * (1. - FMath::Square((Frame - 4.5) / 3.5)));
             bSawLaunch |= ExpectedLift > 1.;
             bLiftMatches &= FMath::IsNearlyEqual(Player.GetMesh()->GetRelativeLocation().Z - Run->MeshRest.Z, ExpectedLift, .1);
             return false;
@@ -213,7 +214,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Sprint cannot raise walk speed during roll travel"), bWalkSpeed);
         TestTrue(TEXT("Sprint spends no stamina during roll travel"), bStaminaSteady);
         TestTrue(TEXT("Held movement follows the push-off curve in the locked direction"), bTravelLocked);
-        TestTrue(TEXT("The body lifts 30 cm between push-off and shoulder contact"), bSawLaunch && bLiftMatches);
+        TestTrue(TEXT("The body follows the 45 cm arc from push-off to shoulder contact"), bSawLaunch && bLiftMatches);
         TestTrue(TEXT("The body lands before recovery"), Player.GetMesh()->GetRelativeLocation().Equals(Run->MeshRest, .1));
         TestTrue(TEXT("The follow camera holds its view during the roll"), bCameraSteady);
         TestTrue(TEXT("Movement ends before roll recovery"), Combat.IsRollCommitted());
