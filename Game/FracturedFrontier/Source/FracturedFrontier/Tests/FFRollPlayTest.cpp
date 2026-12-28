@@ -201,11 +201,11 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
             bWalkSpeed &= Movement.MaxWalkSpeed == Run->WalkSpeed;
             bStaminaSteady &= Combat.GetStamina() == Run->StaminaBefore - 28.f;
             const double T = Combat.GetPhaseProgress();
-            const double ExpectedTravel = 180. * T + 144. * T * FMath::Square(1. - T);
+            const double ExpectedTravel = T * (324. - T * (108. - 24. * T));
             bTravelLocked &= PlanarDelta.Equals(Diagonal * ExpectedTravel, 5.);
-            // The arc spans frames 1 through 8 at 30 Hz during the 0.4 s travel.
+            // The arc spans frames 1 through 7 at 30 Hz during the 0.4 s travel.
             const double Frame = .4 * T * 30.;
-            const double ExpectedLift = FMath::Max(0., 45. * (1. - FMath::Square((Frame - 4.5) / 3.5)));
+            const double ExpectedLift = FMath::Max(0., 30. * (1. - FMath::Square((Frame - 4.) / 3.)));
             bSawLaunch |= ExpectedLift > 1.;
             bLiftMatches &= FMath::IsNearlyEqual(Player.GetMesh()->GetRelativeLocation().Z - Run->MeshRest.Z, ExpectedLift, .1);
             return false;
@@ -214,7 +214,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Sprint cannot raise walk speed during roll travel"), bWalkSpeed);
         TestTrue(TEXT("Sprint spends no stamina during roll travel"), bStaminaSteady);
         TestTrue(TEXT("Held movement follows the push-off curve in the locked direction"), bTravelLocked);
-        TestTrue(TEXT("The body follows the 45 cm arc from push-off to shoulder contact"), bSawLaunch && bLiftMatches);
+        TestTrue(TEXT("The body follows the 30 cm arc from push-off to shoulder contact"), bSawLaunch && bLiftMatches);
         TestTrue(TEXT("The body lands before recovery"), Player.GetMesh()->GetRelativeLocation().Equals(Run->MeshRest, .1));
         TestTrue(TEXT("The follow camera holds its view during the roll"), bCameraSteady);
         TestTrue(TEXT("Movement ends before roll recovery"), Combat.IsRollCommitted());
@@ -222,8 +222,8 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         const double Distance = FVector::DotProduct(PlanarDelta, Diagonal);
         // The first recovery sample can already include a frame of ordinary movement.
         const double OneFrameOfMovement = Movement.MaxWalkSpeed * Session.GetWorld()->GetDeltaSeconds();
-        TestTrue(TEXT("The 180 cm roll hands off to recovery on the locked direction"),
-            Distance >= 175. && Distance <= 185. + OneFrameOfMovement
+        TestTrue(TEXT("The 240 cm roll hands off to recovery on the locked direction"),
+            Distance >= 235. && Distance <= 245. + OneFrameOfMovement
             && (PlanarDelta - Diagonal * Distance).IsNearlyZero(5.));
         return true;
     });
@@ -287,12 +287,13 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         if (Combat.IsRollCommitted()) { return false; }
         const FVector Delta = Session.Player->GetActorLocation() - Run->Start;
-        TestTrue(TEXT("The neutral roll travels 180 cm backward"),
-            FVector(Delta.X, Delta.Y, 0.).Equals(-FVector::ForwardVector * 180., 5.));
+        TestTrue(TEXT("The neutral roll travels 240 cm backward"),
+            FVector(Delta.X, Delta.Y, 0.).Equals(-FVector::ForwardVector * 240., 5.));
         return true;
     });
 
-    Stand(FVector(5220., 0., 96.), FRotator::ZeroRotator);
+    // Leave room for the challenge roll and both combat back rolls before the west exit.
+    Stand(FVector(5300., 0., 96.), FRotator::ZeroRotator);
     TapRoll();
     Wait(TEXT("roll on the Warden challenge mark"), [](auto&, UFFCombatComponent& Combat) { return Combat.IsDodging(); });
     Tap(EKeys::F);
@@ -371,7 +372,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("finish the retreat roll"), [this](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Combat.IsIdle()) { return false; }
-        TestTrue(TEXT("Exit roll finishes its full travel"), FMath::IsNearlyEqual(Session.Player->GetActorLocation().X, 4450., 4.));
+        TestTrue(TEXT("Exit roll finishes its full travel"), FMath::IsNearlyEqual(Session.Player->GetActorLocation().X, 4390., 4.));
         return true;
     });
     // Change the key after takeoff. Travel stays locked, then held input takes over in recovery.
@@ -422,12 +423,12 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
             {
                 if (Combat.IsRollCommitted() && Delta.X < 5.) { return false; }
                 TestTrue(TEXT("W to A steers immediately after travel, not mid-roll"),
-                    Combat.IsRollCommitted() && Delta.X >= 5. && FMath::IsNearlyEqual(Delta.Y, 180., 4.));
+                    Combat.IsRollCommitted() && Delta.X >= 5. && FMath::IsNearlyEqual(Delta.Y, 240., 4.));
                 SendKey(Session, EKeys::A, IE_Released);
             }
             else
             {
-                TestTrue(TEXT("Released direction still rolls 180 cm"), FVector(Delta.X, Delta.Y, 0.).Equals(Expected * 180., 4.));
+                TestTrue(TEXT("Released direction still rolls 240 cm"), FVector(Delta.X, Delta.Y, 0.).Equals(Expected * 240., 4.));
             }
             return true;
         });

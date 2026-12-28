@@ -60,10 +60,10 @@ void UFFRollPresentation::TickComponent(float DeltaSeconds, ELevelTick TickType,
     const float Progress = Combat->GetPhaseProgress();
     const bool bMoving = Combat->IsDodging();
     const float Turn = bMoving ? FMath::SmoothStep(0.f, .15f, Progress) : 1.f - FMath::SmoothStep(0.f, .85f, Progress);
-    // Both 30 Hz clips plant a foot at frame 1 and take weight on the shoulder at frame 8.
+    // Both 30 Hz clips plant a foot at frame 1 and take weight on the shoulder at frame 7.
     // Lift only between those contacts. Collision and the camera follow the floor.
-    const float Launch = bMoving ? FMath::Clamp((12.f * Progress - 1.f) / 7.f, 0.f, 1.f) : 1.f;
-    const float Lift = 45.f * 4.f * Launch * (1.f - Launch);
+    const float Launch = bMoving ? FMath::Clamp((12.f * Progress - 1.f) / 6.f, 0.f, 1.f) : 1.f;
+    const float Lift = 30.f * 4.f * Launch * (1.f - Launch);
     Mesh->SetRelativeLocationAndRotation(RestLocation + FVector::UpVector * Lift,
         FRotator(0.f, Heading * Turn, 0.f).Quaternion() * RestRotation);
 

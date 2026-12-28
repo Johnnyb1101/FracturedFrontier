@@ -209,7 +209,7 @@ bool FFFCombatDefenseTest::RunTest(const FString& Parameters)
     Duel.Advance(Player, .21f);
     TestFalse(TEXT("Dodge ends invulnerability before movement stops"), Player->IsInvulnerable());
     Duel.Advance(Player, .11f);
-    TestTrue(TEXT("Directional movement"), Player->GetOwner()->GetActorLocation().Equals(FVector(0, 180, 0), .1));
+    TestTrue(TEXT("Directional roll travels 240 cm"), Player->GetOwner()->GetActorLocation().Equals(FVector(0, 240, 0), .1));
     TestFalse(TEXT("No chaining through recovery"), Player->TryDodge(FVector::RightVector));
     Duel.Advance(Player, .2f);
     TestTrue(TEXT("Dodge recovery ends"), Player->IsIdle());

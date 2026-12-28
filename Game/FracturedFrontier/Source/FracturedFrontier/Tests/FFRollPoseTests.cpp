@@ -61,13 +61,13 @@ bool FFFRollPoseTest::RunTest(const FString& Parameters)
         };
         // Measure the authored pose in mesh space (+Y forward), independent of the lift and capsule.
         const auto Plant = Sample(1. / 30.);
-        const auto Tuck = Sample(8. / 30.);
+        const auto Fold = Sample(.20);
+        const auto Tuck = Sample(.25);
         const auto Stand = Sample(.59);
         const double Direction = bBack ? -1. : 1.;
         TestTrue(Label + TEXT(" loads the supporting leg"), Plant.Hip.Z < Stand.Hip.Z - 8.);
-        for (const double Frame : {2., 3., 4., 5., 5.5})
+        for (const double Time : {.10, 4. / 30.})
         {
-            const double Time = Frame / 30.;
             const auto Reach = Sample(Time);
             TestTrue(FString::Printf(TEXT("%s extends the trailing leg at %.3f s"), *Label, Time),
                 (Reach.Hip.Y - Reach.Foot.Y) * Direction > 55.);
@@ -79,7 +79,8 @@ bool FFFRollPoseTest::RunTest(const FString& Parameters)
                     Reach.Hand.Y > Reach.Head.Y + 15.);
             }
         }
-        TestTrue(Label + TEXT(" rolls over the shoulder at landing"), Tuck.Head.Z < Tuck.Hip.Z);
+        TestTrue(Label + TEXT(" folds the trailing leg by 0.20 s"), (Fold.Hip.Y - Fold.Foot.Y) * Direction < 55.);
+        TestTrue(Label + TEXT(" tucks over the shoulder by 0.25 s"), Tuck.Head.Z < Tuck.Hip.Z);
         TestTrue(Label + TEXT(" returns to standing by 0.59 s"), Stand.Head.Z > Stand.Hip.Z + 55.);
     }
     return true;
