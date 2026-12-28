@@ -29,6 +29,9 @@ private:
     UPROPERTY()
     TObjectPtr<UAnimSequence> Sequence;
 
+    UPROPERTY()
+    TObjectPtr<UAnimSequence> BackRoll;
+
     UPROPERTY(Transient)
     TObjectPtr<UAnimMontage> Montage;
 
@@ -38,7 +41,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<USkeletalMeshComponent> Mesh;
 
+    FVector RestLocation = FVector::ZeroVector;
     FQuat RestRotation = FQuat::Identity;
     float Heading = 0.f;
-    bool bReverse = false;
 };

@@ -234,7 +234,7 @@ void AFFDuelArena::Strike(bool bHeavy)
 
 void AFFDuelArena::Guard()
 {
-    if (!CanFight())
+    if (!CanFight() || PlayerCombat->IsRollCommitted())
     {
         return;
     }
@@ -347,6 +347,10 @@ void AFFDuelArena::Tick(float DeltaSeconds)
     }
     if (CanFight())
     {
+        if (PlayerCombat->IsRollCommitted())
+        {
+            PlayerCombat->SetRollGuardHeld(PC->IsInputKeyDown(EKeys::RightMouseButton));
+        }
         UpdateOpponent(DeltaSeconds);
         if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
         {

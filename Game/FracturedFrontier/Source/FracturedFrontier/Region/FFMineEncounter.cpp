@@ -9,6 +9,7 @@
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
 #include "Player/FFPlayerState.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -457,6 +458,13 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
                 return EFFMineOutcome::Death;
             }
         }
+    }
+    if (IsRolling())
+    {
+        const auto* PC = Cast<APlayerController>(Player->GetController());
+        const bool bHeld = PC && PC->IsInputKeyDown(EKeys::RightMouseButton);
+        PlayerCombat->SetRollGuardHeld(bHeld);
+        if (bHeld) { CancelFollowUpForDefense(); }
     }
     UpdateFollowUp(DeltaSeconds);
     UpdateOpponent(DeltaSeconds);
