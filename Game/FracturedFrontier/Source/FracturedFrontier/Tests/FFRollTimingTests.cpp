@@ -160,7 +160,7 @@ bool FFFRollMotionTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Exposed at 280 ms"), Player->IsInvulnerable());
     Scene.Advance(Player, .121f);
     const FVector Travel = Pawn->GetActorLocation() - Start;
-    TestTrue(TEXT("240 cm uphill without drift"), FMath::IsNearlyEqual(Travel.X, 240., .1)
+    TestTrue(TEXT("340 cm uphill without drift"), FMath::IsNearlyEqual(Travel.X, 340., .1)
         && FMath::Abs(Travel.Y) < .1 && Travel.Z > 35. && Movement->CurrentFloor.IsWalkableFloor());
     TestTrue(TEXT("Recovery holds commitment"), !Player->IsDodging() && Player->IsRollCommitted());
     Scene.Advance(Player, .198f);
@@ -177,6 +177,7 @@ bool FFFRollMotionTest::RunTest(const FString& Parameters)
     const double WallTravel = Pawn->GetActorLocation().Y - Start.Y;
     TestTrue(TEXT("Capsule stops at wall"), WallTravel > 40.
         && WallTravel + Pawn->GetCapsuleComponent()->GetScaledCapsuleRadius() <= 95.1);
+    TestTrue(TEXT("Obstruction does not extend the roll"), Player->IsIdle());
     TestFalse(TEXT("Insufficient stamina"), Player->TryDodge(FVector::ForwardVector));
     Player->ResetCombat();
     Movement->SetMovementMode(MOVE_Falling);
@@ -202,33 +203,39 @@ bool FFFRollTravelTest::RunTest(const FString& Parameters)
         return false;
     }
 
-    auto* Pawn = Player->GetOwner();
+    auto* Pawn = CastChecked<ACharacter>(Player->GetOwner());
+    auto* Movement = Pawn->GetCharacterMovement();
     const FVector Start = Pawn->GetActorLocation();
-    const double Distances[] = {74.625, 138., 192.375, 240.};
-    for (const int32 FPS : {10, 30, 60, 120})
+    const double Distances[] = {98.125, 185., 264.375, 340.};
+    for (const double EntrySpeed : {0., 500., 750.})
     {
-        Player->ResetCombat();
-        Pawn->SetActorLocation(Start);
-        const FString Case = FString::Printf(TEXT("%d Hz"), FPS);
-        TestTrue(Case + TEXT(" starts the roll"), Player->TryDodge(FVector::ForwardVector));
-        for (int32 Sample = 0; Sample < UE_ARRAY_COUNT(Distances); ++Sample)
+        for (const int32 FPS : {10, 30, 60, 120})
         {
-            for (int32 Frame = 0; Frame < FPS / 10; ++Frame)
+            Player->ResetCombat();
+            Pawn->SetActorLocation(Start);
+            Movement->Velocity = FVector(EntrySpeed, 0., 0.);
+            const FString Case = FString::Printf(TEXT("%.0f cm/s entry at %d Hz"), EntrySpeed, FPS);
+            TestTrue(Case + TEXT(" starts the roll"), Player->TryDodge(FVector::ForwardVector));
+            TestTrue(Case + TEXT(" clears entry velocity"), Movement->Velocity.IsZero());
+            for (int32 Sample = 0; Sample < UE_ARRAY_COUNT(Distances); ++Sample)
             {
-                Scene.Advance(Player, 1.f / FPS);
+                for (int32 Frame = 0; Frame < FPS / 10; ++Frame)
+                {
+                    Scene.Advance(Player, 1.f / FPS);
+                }
+                const FString Label = FString::Printf(TEXT("%s at %d ms"), *Case, 100 * (Sample + 1));
+                const FVector Travel = Pawn->GetActorLocation() - Start;
+                TestTrue(Label + TEXT(" travels the expected horizontal distance"),
+                    FMath::IsNearlyEqual(Travel.X, Distances[Sample], .1) && FMath::Abs(Travel.Y) < .1);
             }
-            const FString Label = FString::Printf(TEXT("%s at %d ms"), *Case, 100 * (Sample + 1));
-            const FVector Travel = Pawn->GetActorLocation() - Start;
-            TestTrue(Label + TEXT(" travels the expected horizontal distance"),
-                FMath::IsNearlyEqual(Travel.X, Distances[Sample], .1) && FMath::Abs(Travel.Y) < .1);
+            TestTrue(Case + TEXT(" hands off to recovery at 400 ms"), !Player->IsDodging() && Player->IsRollCommitted());
+            TestEqual(Case + TEXT(" hands off at 750 cm/s"), Player->GetRollExitSpeed(), 750.f);
+            TestTrue(Case + TEXT(" has a full 200 ms of recovery"),
+                FMath::IsNearlyEqual(Player->GetRecoveryRemaining(), .20f, .0001f));
+            Scene.Advance(Player, .20f);
+            TestTrue(Case + TEXT(" restores control without extra travel"), Player->IsIdle()
+                && FMath::IsNearlyEqual(Pawn->GetActorLocation().X - Start.X, 340., .1));
         }
-        TestTrue(Case + TEXT(" hands off to recovery at 400 ms"), !Player->IsDodging() && Player->IsRollCommitted());
-        TestEqual(Case + TEXT(" hands off at 450 cm/s"), Player->GetRollExitSpeed(), 450.f);
-        TestTrue(Case + TEXT(" has a full 200 ms of recovery"),
-            FMath::IsNearlyEqual(Player->GetRecoveryRemaining(), .20f, .0001f));
-        Scene.Advance(Player, .20f);
-        TestTrue(Case + TEXT(" restores control without extra travel"), Player->IsIdle()
-            && FMath::IsNearlyEqual(Pawn->GetActorLocation().X - Start.X, 240., .1));
     }
     return true;
 }

@@ -308,7 +308,8 @@ bool FFFSwordContactExclusionsTest::RunTest(const FString& Parameters)
     Duel.Advance(Duel.Enemy, .72f);
     TestTrue(TEXT("Dodge starts before the sword reaches the player"), Duel.Player->TryDodge(FVector::RightVector));
     Duel.Advance(Duel.Player, .1f);
-    Duel.Advance(Duel.Enemy, .1f);
+    // Let the blade reach the player's new lateral position during the dodge window.
+    Duel.Advance(Duel.Enemy, .14f);
     TestTrue(TEXT("Dodge produces a combat result"), Duel.Results.Num() == 1 && Duel.Results[0] == EFFCombatResult::Dodged);
     TestTrue(TEXT("Dodge produces no sword contact"), Duel.PlayerContacts.IsEmpty() && Duel.EnemyContacts.IsEmpty());
 

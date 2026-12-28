@@ -31,9 +31,9 @@ namespace
     constexpr float DodgeCost = 28.f;
     constexpr double SprintCostPerSecond = 5.;
     constexpr float DodgeDuration = .40f;
-    constexpr float DodgeDistance = 240.f;
-    constexpr float DodgeLaunchSpeed = 810.f;
-    constexpr float DodgeExitSpeed = 450.f;
+    constexpr float DodgeDistance = 340.f;
+    constexpr float DodgeLaunchSpeed = 1050.f;
+    constexpr float DodgeExitSpeed = 750.f;
     constexpr float DodgeRecovery = .20f;
     // Accumulating frame deltas as floats can undershoot an exact boundary by a fraction of a microsecond.
     constexpr float PhaseClockTolerance = .0000005f;
@@ -49,8 +49,8 @@ namespace
 
     float RollTravelAt(float Age)
     {
-        // Carry the extra distance through the middle without changing push-off or exit speed.
-        // The curve spans normalized time, so scale the endpoint velocities by the duration.
+        // Every roll eases from the same push-off to sprint speed. Held movement
+        // caps the handoff at the current walk or sprint speed during recovery.
         const float T = FMath::Clamp(Age / DodgeDuration, 0.f, 1.f);
         return FMath::CubicInterp(0.f, DodgeLaunchSpeed * DodgeDuration,
             DodgeDistance, DodgeExitSpeed * DodgeDuration, T);
