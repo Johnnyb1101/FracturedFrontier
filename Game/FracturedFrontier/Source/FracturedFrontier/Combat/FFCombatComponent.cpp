@@ -25,6 +25,8 @@ namespace
     constexpr FFFSwordStrike BellOverhead{1.35f, .26f, 1.60f, 31.f, 28.f};
     constexpr float ShockDamage = 18.f;
     constexpr float GuardCost = 5.f;
+    constexpr float StaminaRecoveryPerSecond = 26.f;
+    constexpr float GuardRecoveryScale = .5f;
     constexpr float ParryWindow = .24f;
     constexpr float DodgeCost = 28.f;
     constexpr double SprintCostPerSecond = 5.;
@@ -41,6 +43,14 @@ namespace
     bool InDodgeWindow(float Age)
     {
         return Age + PhaseClockTolerance >= .04f && Age + PhaseClockTolerance < .28f;
+    }
+
+    float RollTravelAt(float Age)
+    {
+        // Push off at 1.8x average speed. The extra distance and its slope both
+        // vanish at the end, preserving range and the handoff to held movement.
+        const float T = FMath::Clamp(Age / DodgeDuration, 0.f, 1.f);
+        return DodgeDistance * T * (1.f + .8f * FMath::Square(1.f - T));
     }
 
     bool InParryWindow(float Age)
@@ -175,6 +185,8 @@ void UFFCombatComponent::EnterPhase(EFFCombatPhase Next, float Duration)
     PhaseTime = 0.f;
     PhaseDuration = Duration;
     bParryReady = false;
+    bPaidGuard = false;
+    bRollGuardHeld = false;
     if (Next != EFFCombatPhase::Active)
     {
         StruckActors.Reset();
@@ -244,6 +256,7 @@ bool UFFCombatComponent::StartGuard()
     }
     Spend(GuardCost);
     EnterPhase(EFFCombatPhase::Guard);
+    bPaidGuard = true;
     GuardTickTime = -1.;
     bParryReady = ParryCooldown <= 0.f;
     if (bParryReady)
@@ -255,6 +268,7 @@ bool UFFCombatComponent::StartGuard()
 
 void UFFCombatComponent::StopGuard()
 {
+    bRollGuardHeld = false;
     if (IsGuarding())
     {
         EnterPhase(EFFCombatPhase::Idle);
@@ -268,8 +282,8 @@ bool UFFCombatComponent::IsParrying() const
 
 bool UFFCombatComponent::TryDodge(FVector WorldDirection)
 {
-    // Guard already paid its opening cost. Keep guard intact if the roll fails.
-    const float Cost = IsGuarding() ? DodgeCost - GuardCost : DodgeCost;
+    // Only a fresh guard paid an opening cost to credit toward this roll.
+    const float Cost = bPaidGuard ? DodgeCost - GuardCost : DodgeCost;
     if (!CanStart(Cost, true) || WorldDirection.ContainsNaN())
     {
         return false;
@@ -302,12 +316,15 @@ void UFFCombatComponent::MoveRoll(float Seconds)
 {
     ACharacter* Character = CastChecked<ACharacter>(GetOwner());
     auto* Movement = Character->GetCharacterMovement();
-    const FVector Velocity = DodgeDirection * (DodgeDistance / DodgeDuration);
+    float PreviousDistance = RollTravelAt(PhaseTime - Seconds);
     // Short swept moves let CharacterMovement follow changing ramps and stop driving at a ledge.
     while (Seconds > 0.f && IsDodging() && CanMoveRoll(*Character))
     {
         const float Step = FMath::Min(Seconds, .025f);
         Seconds -= Step;
+        const float Distance = RollTravelAt(PhaseTime - Seconds);
+        const FVector Velocity = DodgeDirection * ((Distance - PreviousDistance) / Step);
+        PreviousDistance = Distance;
         Movement->MoveSmooth(Velocity, Step);
         if (Movement->IsMovingOnGround())
         {
@@ -336,26 +353,43 @@ void UFFCombatComponent::Interrupt(float Seconds)
     }
 }
 
-void UFFCombatComponent::AdvanceClocks(float Seconds)
+void UFFCombatComponent::AdvanceStamina(float Seconds)
 {
-    if (IsIdle())
+    if (IsIdle() || IsGuarding())
     {
         const float Rest = FMath::Max(0.f, Seconds - StaminaDelay);
-        Stamina = FMath::Min<double>(MaxStamina, Stamina + Rest * 26.f * StaminaRegenerationMultiplier);
-        const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
-        if (!IsBellbreaker())
-        {
-            Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
-        }
+        const float Rate = StaminaRecoveryPerSecond * (IsGuarding() ? GuardRecoveryScale : 1.f);
+        Stamina = FMath::Min<double>(MaxStamina, Stamina + Rest * Rate * StaminaRegenerationMultiplier);
     }
     StaminaDelay = FMath::Max(0.f, StaminaDelay - Seconds);
+}
+
+void UFFCombatComponent::AdvanceClocks(float Seconds)
+{
+    AdvanceStamina(Seconds);
+    if (IsIdle() && !IsBellbreaker())
+    {
+        const float Quiet = FMath::Max(0.f, Seconds - HealthDelay);
+        Health = FMath::Min(MaxHealth, Health + Quiet * 4.f);
+    }
     HealthDelay = FMath::Max(0.f, HealthDelay - Seconds);
     ParryCooldown = FMath::Max(0.f, ParryCooldown - Seconds);
+}
+
+void UFFCombatComponent::RecordGuardStart(float FrameOffset)
+{
+    GuardTickTime = GetWorld()->GetTimeSeconds();
+    GuardFrameOffset = FrameOffset;
+    GuardAgeAtFrameStart = PhaseTime;
+    GuardStaminaAtFrameStart = Stamina;
+    GuardDelayAtFrameStart = StaminaDelay;
 }
 
 void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, TickFunction);
+    const bool bResumeGuard = bRollGuardHeld;
+    bRollGuardHeld = false;
     bEndedRollTravel = false;
     if (IsDodging())
     {
@@ -364,8 +398,7 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
     }
     else if (IsGuarding())
     {
-        GuardTickTime = GetWorld()->GetTimeSeconds();
-        GuardAgeAtFrameStart = PhaseTime;
+        RecordGuardStart(0.f);
     }
     // Consume each crossed phase, even when the whole active window falls between frames.
     const FVector Origin = GetOwner()->GetActorLocation() + ChestOffset;
@@ -405,6 +438,12 @@ void UFFCombatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
                 bEndedRollTravel = true;
                 break;
             case EFFCombatPhase::Recovery:
+                if (bResumeGuard && IsRollCommitted())
+                {
+                    EnterPhase(EFFCombatPhase::Guard);
+                    RecordGuardStart(DeltaTime - Remaining);
+                    break;
+                }
                 EnterPhase(EFFCombatPhase::Idle);
                 // A reset or a short stagger can also return to idle between two input updates.
                 bRecovered = true;
@@ -533,22 +572,43 @@ EFFCombatResult UFFCombatComponent::ReceiveStrike(UFFCombatComponent& Source, fl
         return EFFCombatResult::Dodged;
     }
     const FVector Incoming = (Source.GetOwner()->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
-    if (!bFloorShock && IsGuarding() && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
+    // A long frame may contain a sword hit before the roll's recovery finished.
+    const bool bGuardTicked = GuardTickTime == FrameTime;
+    const float GuardContact = ContactOffset - (bGuardTicked ? GuardFrameOffset : 0.f);
+    if (!bFloorShock && IsGuarding() && GuardContact + PhaseClockTolerance >= 0.f
+        && FVector::DotProduct(GetOwner()->GetActorForwardVector(), Incoming) >= .25)
     {
-        const float GuardAge = GuardTickTime == FrameTime ? GuardAgeAtFrameStart : PhaseTime;
-        if (bParryReady && InParryWindow(GuardAge + ContactOffset))
+        const float GuardAge = bGuardTicked ? GuardAgeAtFrameStart : PhaseTime;
+        if (bParryReady && InParryWindow(GuardAge + GuardContact))
         {
             bParryReady = false;
             Source.Interrupt(1.10f);
             return EFFCombatResult::Parried;
         }
-        Spend(Source.IsHeavyAttack() ? 42.f : 22.f);
-        if (Stamina <= 0.f)
+        // Split this frame at sword contact. Stamina recovered later cannot save the block.
+        const float Elapsed = PhaseTime - GuardAge;
+        const float BeforeHit = bGuardTicked ? FMath::Clamp(GuardContact, 0.f, Elapsed) : ContactOffset;
+        const double Available = Stamina;
+        if (bGuardTicked)
         {
-            Interrupt(.95f);
-            return EFFCombatResult::GuardBroken;
+            Stamina = GuardStaminaAtFrameStart;
+            StaminaDelay = GuardDelayAtFrameStart;
         }
-        return EFFCombatResult::Blocked;
+        AdvanceStamina(BeforeHit);
+        // Replaying recovery must never refund a separate cost such as sprinting.
+        if (bGuardTicked) { Stamina = FMath::Min(Stamina, Available); }
+        Spend(Source.IsHeavyAttack() ? 42.f : 22.f);
+        const bool bBroken = Stamina <= 0.f;
+        if (bBroken) { Interrupt(.95f); }
+        // Count the delay from impact, whether the defender's tick is pending or complete.
+        StaminaDelay += BeforeHit;
+        if (bGuardTicked)
+        {
+            GuardStaminaAtFrameStart = Stamina;
+            GuardDelayAtFrameStart = StaminaDelay;
+            AdvanceStamina(Elapsed);
+        }
+        return bBroken ? EFFCombatResult::GuardBroken : EFFCombatResult::Blocked;
     }
 
     const float Damage = bFloorShock ? ShockDamage : Source.Strike(Source.IsHeavyAttack()).Damage + Source.BonusDamage;

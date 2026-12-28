@@ -57,6 +57,8 @@ public:
     bool TryAttack(bool bHeavy = false);
     bool StartGuard();
     void StopGuard();
+    /** Active fights supply the current input for this tick only. */
+    void SetRollGuardHeld(bool bHeld) { bRollGuardHeld = bHeld && IsRollCommitted(); }
     bool TryDodge(FVector WorldDirection);
     bool DrainSprintStamina(float Seconds);
     void Interrupt(float Seconds);
@@ -112,7 +114,9 @@ private:
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
     bool CanStart(float Cost, bool bAllowGuard = false) const;
     void Spend(float Cost);
+    void AdvanceStamina(float Seconds);
     void AdvanceClocks(float Seconds);
+    void RecordGuardStart(float FrameOffset);
     void MoveRoll(float Seconds);
     void SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
         float StartOffset, float Seconds);
@@ -135,8 +139,13 @@ private:
     bool IsBellbreaker() const { return Fighter == EFighter::Bellbreaker; }
     bool bSecondPhase = false;
     bool bParryReady = false;
+    bool bPaidGuard = false;
+    bool bRollGuardHeld = false;
     double GuardTickTime = -1.;
+    float GuardFrameOffset = 0.f;
     float GuardAgeAtFrameStart = 0.f;
+    double GuardStaminaAtFrameStart = 0.;
+    float GuardDelayAtFrameStart = 0.f;
 
     EFFCombatPhase Phase = EFFCombatPhase::Idle;
     float PhaseTime = 0.f;

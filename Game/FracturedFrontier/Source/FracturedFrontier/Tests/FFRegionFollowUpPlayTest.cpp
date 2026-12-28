@@ -34,7 +34,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
         double OpeningAt = 0.;
         double PressAt = 0.;
         double RecoveryEndsAt = 0.;
-        double IdleAt = -1.;
+        double SettledAt = -1.;
         float OpeningStamina = 0.f;
         int32 OpeningDurability = 0;
         int32 Hits = 0;
@@ -183,7 +183,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 Run->Hits = 0;
                 Run->OpeningDurability = Session.State->GetInventory().GetDurability();
                 Run->OpeningStamina = Combat.GetStamina() - (Scenario.bRoll ? 28.f : Combat.GetAttackCost(false));
-                Run->IdleAt = -1.;
+                Run->SettledAt = -1.;
                 Run->bFollowUpStarted = false;
                 if (Scenario.bRoll)
                 {
@@ -307,15 +307,23 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 Run->bFollowUpStarted = true;
             }
 
-            if (!Combat.IsIdle() && Run->bFollowUpStarted && Run->IdleAt < 0.) { return false; }
-            if (!TestTrue(Scenario.Name + TEXT(" leaves combat idle"), Combat.IsIdle()))
+            if (!Combat.IsIdle() && Run->bFollowUpStarted && Run->SettledAt < 0.) { return false; }
+            const bool bRestoresGuard = Scenario.bRoll
+                && (Scenario.LaterKey == EKeys::RightMouseButton || Scenario.LaterKey == EKeys::SpaceBar);
+            const bool bExpectedPhase = bRestoresGuard ? Combat.IsGuarding() : Combat.IsIdle();
+            if (!TestTrue(Scenario.Name + (bRestoresGuard ? TEXT(" restores guard") : TEXT(" leaves combat idle")),
+                bExpectedPhase))
             {
                 Run->bFailed = true;
                 return true;
             }
-            if (Run->IdleAt < 0.) { Run->IdleAt = Now; }
+            if (bRestoresGuard)
+            {
+                TestFalse(Scenario.Name + TEXT(" restores guard without parry"), Combat.IsParrying());
+            }
+            if (Run->SettledAt < 0.) { Run->SettledAt = Now; }
             // Keep the buttons down past recovery to detect an unintended repeat.
-            if (Now - Run->IdleAt < .15) { return false; }
+            if (Now - Run->SettledAt < .15) { return false; }
 
             const int32 ExpectedHits = (Scenario.bRoll ? 0 : 1) + (Scenario.ExpectedFollowUp.IsValid() ? 1 : 0);
             TestEqual(Scenario.Name + TEXT(" hit count"), Run->Hits, ExpectedHits);

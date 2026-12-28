@@ -205,13 +205,21 @@ bool FFFDuelPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("The duel roll keeps the pawn grounded"), A.Player->GetCharacterMovement()->IsMovingOnGround());
         return true;
     });
-    Wait(TEXT("finish the duel roll with RMB still held"), [this](auto& A)
+    Wait(TEXT("finish the duel roll with RMB still held"), [this, Run](auto& A)
     {
         if (A.PlayerCombat->IsRollCommitted()) { return false; }
-        TestFalse(TEXT("Held RMB does not restart duel guard"), A.PlayerCombat->IsGuarding());
+        TestTrue(TEXT("Held RMB restores duel guard"), A.PlayerCombat->IsGuarding());
+        TestFalse(TEXT("Restored duel guard cannot parry"), A.PlayerCombat->IsParrying());
+        TestTrue(TEXT("Restoring duel guard spends no additional stamina"),
+            A.PlayerCombat->GetStamina() >= Run->StaminaBefore - 28.f);
         return true;
     });
     Key(EKeys::RightMouseButton, IE_Released);
+    Wait(TEXT("release restored duel guard"), [this](auto& A)
+    {
+        TestFalse(TEXT("Releasing RMB drops restored duel guard"), A.PlayerCombat->IsGuarding());
+        return true;
+    });
     Wait(TEXT("defeat"), [](auto& A) { return A.Round == EFFDuelState::Lost; }, 24.);
     Press(EKeys::E);
     Wait(TEXT("respawn with progress"), [Run](auto& A)
