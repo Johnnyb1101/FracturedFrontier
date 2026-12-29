@@ -93,6 +93,7 @@ private:
     FVector PreviousTip = FVector::ZeroVector;
     FVector GripDirection = FVector::ForwardVector;
     float GripWeight = 0.f;
+    float SettleTime = 0.f;
     FVector PointRest = FVector::ZeroVector;
     FLinearColor Accent = FLinearColor::White;
     float DeathTime = 0.f;
