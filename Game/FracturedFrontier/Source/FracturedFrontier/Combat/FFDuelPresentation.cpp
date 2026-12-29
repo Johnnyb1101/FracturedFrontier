@@ -26,6 +26,13 @@ namespace
     constexpr double GuardOffset = 10.;
     constexpr double BladeLength = 115.;
     constexpr double PointLength = 20.;
+
+    // Let the wrist coast into the next draw, always short of its midpoint.
+    // Combat alone determines whether a follow-up starts and when it can hit.
+    float SettledDraw(float Seconds)
+    {
+        return .5f * Seconds / (.09f + Seconds);
+    }
 }
 
 UFFCombatPoseTick::UFFCombatPoseTick()
@@ -363,23 +370,40 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
             default: Pose = OpeningStrike; break;
             }
         }
-        // The authored clips divide windup, the matching collision arc, and recovery evenly.
+        // A late press picks up the wrist where it settled. Ease out the offset
+        // before contact so the active arc and its timing are always identical.
+        if (Phase != EFFCombatPhase::Windup || Pose != CurrentPose || SettleTime < 0.f)
+        {
+            // Track signed time from the end of recovery. Only the idle part
+            // of a frame that crosses the seam counts toward settling.
+            SettleTime = -Combat->GetRecoveryRemaining();
+        }
         switch (Phase)
         {
-        case EFFCombatPhase::Windup: Sample = Progress / 3.f; break;
+        case EFFCombatPhase::Windup:
+            Sample = (Progress + SettledDraw(SettleTime) * FMath::Square(1.f - Progress)) / 3.f;
+            break;
         case EFFCombatPhase::Active: Sample = (1.f + Progress) / 3.f; break;
         default: Sample = (2.f + Progress) / 3.f; break;
         }
     }
     else if (Phase == EFFCombatPhase::Idle && CurrentPose && GetOwner()->GetVelocity().SizeSquared2D() <= 1.)
     {
-        // Keep a stationary follow-up ready. Once walking has released the pose, don't restart it.
         const EFFLightCut Previous = Combat->GetContinuableLightCut();
-        if ((Previous == EFFLightCut::Opening && CurrentPose == OpeningStrike)
-            || (Previous == EFFLightCut::Reverse && CurrentPose == ReturnStrike))
+        // The end and start keys share a trajectory. Continue through the seam
+        // even if no second click arrives, then let the idle blend take over.
+        if (Previous == EFFLightCut::Opening && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike))
         {
-            Pose = CurrentPose;
-            Sample = 1.f;
+            Pose = ReturnStrike;
+        }
+        else if (Previous == EFFLightCut::Reverse && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike))
+        {
+            Pose = DiagonalStrike;
+        }
+        if (Pose)
+        {
+            SettleTime = FMath::Max(0.f, SettleTime + DeltaTime);
+            Sample = SettledDraw(SettleTime) / 3.f;
         }
     }
     else if (Phase == EFFCombatPhase::Guard)
@@ -399,19 +423,20 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         Sample = FMath::Lerp(.04f, .96f, Progress);
     }
 
+    if (!Combat->IsAttacking() && (Phase != EFFCombatPhase::Idle || !Pose)) { SettleTime = 0.f; }
     if (Pose != CurrentPose || (Pose && !Animation->GetActiveInstanceForMontage(CurrentMontage)))
     {
-        const bool bLinked = (CurrentPose == OpeningStrike && Pose == ReturnStrike)
-            || (CurrentPose == ReturnStrike && Pose == DiagonalStrike);
+        const bool bLinked = CurrentPose && Pose && ((CurrentPose == OpeningStrike && Pose == ReturnStrike)
+            || (CurrentPose == ReturnStrike && Pose == DiagonalStrike));
         if (CurrentMontage)
         {
-            Animation->Montage_Stop(bLinked ? .025f : .11f, CurrentMontage);
+            Animation->Montage_Stop(bLinked ? 0.f : .11f, CurrentMontage);
         }
         CurrentPose = Pose;
         CurrentMontage = nullptr;
         if (Pose)
         {
-            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? .025f : .09f, .11f);
+            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? 0.f : .09f, .11f);
             if (CurrentMontage)
             {
                 if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
@@ -427,7 +452,6 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     {
         if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
         {
-            // The paused instance can hold exactly at the last key without advancing sections.
             Instance->SetPosition(CurrentMontage->GetPlayLength() * Sample);
         }
     }
@@ -442,9 +466,9 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     const double Sway = FMath::Sin(GetWorld()->GetTimeSeconds() * 3.4) * .035;
     FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway)).GetSafeNormal();
     double Length = GuardOffset + BladeLength;
-    const bool bHoldingCut = Phase == EFFCombatPhase::Idle && CurrentPose
-        && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike);
-    if (Combat->IsAttacking() || bHoldingCut)
+    const bool bUseGrip = Combat->IsAttacking() || (Phase == EFFCombatPhase::Idle && CurrentPose
+        && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike));
+    if (bUseGrip)
     {
         // All five clips share a grip axis in hand_r space. Follow the wrist through
         // the draw, follow-through and handoff, even if the fighter has turned.
@@ -499,7 +523,7 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
             FMath::SmoothStep(0.f, .65f, DeathTime));
     }
 
-    if (Combat->IsAttacking() || bHoldingCut)
+    if (bUseGrip)
     {
         // An interruption (for example, a parry) blends from the last visible direction.
         GripDirection = Facing.UnrotateVector(Direction.GetSafeNormal());
