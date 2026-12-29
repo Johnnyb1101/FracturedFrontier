@@ -7,6 +7,7 @@
 class UAnimMontage;
 class UAnimSequence;
 class UAnimSequenceBase;
+class UFFCombatPoseTick;
 class UFFGuardSequence;
 class UFFCombatComponent;
 class UMaterialInstanceDynamic;
@@ -36,6 +37,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    friend class UFFCombatPoseTick;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFSwordPresentationTest;
 #endif
@@ -56,6 +58,7 @@ private:
 
     UPROPERTY() TObjectPtr<UFFCombatComponent> Combat;
     UPROPERTY() TObjectPtr<USkeletalMeshComponent> CharacterMesh;
+    UPROPERTY(Transient) TObjectPtr<UFFCombatPoseTick> PoseTick;
     UPROPERTY() TObjectPtr<USceneComponent> Sword;
     UPROPERTY() TObjectPtr<USceneComponent> Steel;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> SwordPoint;
@@ -74,8 +77,11 @@ private:
     UPROPERTY() TObjectPtr<UStaticMesh> ConeShape;
     UPROPERTY() TObjectPtr<UStaticMesh> CylinderShape;
     UPROPERTY() TObjectPtr<UMaterialInterface> ShapeMaterial;
-    UPROPERTY() TObjectPtr<UAnimSequence> LightStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> OpeningStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> ReturnStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> DiagonalStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> HeavyStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> OverheadStrike;
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> GuardPose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
     UPROPERTY() TObjectPtr<UAnimSequenceBase> CurrentPose;
@@ -85,6 +91,8 @@ private:
     TArray<float> TrailAges;
     FVector ImpactOrigin = FVector::ZeroVector;
     FVector PreviousTip = FVector::ZeroVector;
+    FVector GripDirection = FVector::ForwardVector;
+    float GripWeight = 0.f;
     FVector PointRest = FVector::ZeroVector;
     FLinearColor Accent = FLinearColor::White;
     float DeathTime = 0.f;
@@ -98,4 +106,21 @@ private:
     int32 NextTrail = 0;
     bool bTrackingTip = false;
     bool bEnemy = false;
+};
+
+/** Updates the combat slot before the mesh evaluates its bones for this frame. */
+UCLASS(Transient)
+class UFFCombatPoseTick : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFFCombatPoseTick();
+
+protected:
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
+
+private:
+    friend class UFFDuelPresentation;
+    TWeakObjectPtr<UFFDuelPresentation> Presentation;
 };

@@ -12,6 +12,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -27,6 +28,21 @@ namespace
     constexpr double PointLength = 20.;
 }
 
+UFFCombatPoseTick::UFFCombatPoseTick()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+void UFFCombatPoseTick::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, TickFunction);
+    UFFDuelPresentation* Visual = Presentation.Get();
+    if (Visual && Visual->IsComponentTickEnabled() && IsValid(Visual->Combat) && IsValid(Visual->CharacterMesh))
+    {
+        Visual->UpdateMontage(Visual->Combat->GetPhase(), Visual->Combat->GetPhaseProgress(), DeltaTime);
+    }
+}
+
 UFFDuelPresentation::UFFDuelPresentation()
 {
     PrimaryComponentTick.bCanEverTick = true;
@@ -39,10 +55,16 @@ UFFDuelPresentation::UFFDuelPresentation()
     static const ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
     static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Material(
         TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Light(TEXT(
-        "/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Opening(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordOpen.AS_FFSwordOpen"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Return(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordReturn.AS_FFSwordReturn"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Diagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordDiagonal.AS_FFSwordDiagonal"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Heavy(TEXT(
-        "/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack"));
+        "/Game/FracturedFrontier/Combat/AS_FFSwordHeavy.AS_FFSwordHeavy"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> Overhead(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordOverhead.AS_FFSwordOverhead"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Stagger(TEXT(
         "/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01"));
 
@@ -51,8 +73,11 @@ UFFDuelPresentation::UFFDuelPresentation()
     ConeShape = Cone.Object;
     CylinderShape = Cylinder.Object;
     ShapeMaterial = Material.Object;
-    LightStrike = Light.Object;
+    OpeningStrike = Opening.Object;
+    ReturnStrike = Return.Object;
+    DiagonalStrike = Diagonal.Object;
     HeavyStrike = Heavy.Object;
+    OverheadStrike = Overhead.Object;
     StaggerPose = Stagger.Object;
 }
 
@@ -80,6 +105,12 @@ void UFFDuelPresentation::Initialize(UFFCombatComponent* InCombat, bool bInEnemy
     BuildEffects();
 
     Combat->OnSwordContact.AddUObject(this, &UFFDuelPresentation::OnSwordContact);
+    PoseTick = NewObject<UFFCombatPoseTick>(GetOwner(), NAME_None, RF_Transient);
+    PoseTick->Presentation = this;
+    PoseTick->RegisterComponent();
+    PoseTick->AddTickPrerequisiteComponent(Combat);
+    PoseTick->AddTickPrerequisiteComponent(Fighter->GetCharacterMovement());
+    Mesh->AddTickPrerequisiteComponent(PoseTick);
     AddTickPrerequisiteComponent(Combat);
     AddTickPrerequisiteComponent(CharacterMesh);
     SetComponentTickEnabled(true);
@@ -273,7 +304,7 @@ void UFFDuelPresentation::TickComponent(float DeltaTime, ELevelTick TickType, FA
     {
         const EFFCombatPhase Phase = Combat->GetPhase();
         const float Progress = Combat->GetPhaseProgress();
-        UpdateMontage(Phase, Progress, DeltaTime);
+        DeathTime = Phase == EFFCombatPhase::Dead ? DeathTime + DeltaTime : 0.f;
         SetFallen(Phase == EFFCombatPhase::Dead);
         UpdateImpact(DeltaTime);
         UpdateSword(Phase, Progress);
@@ -315,24 +346,40 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         return;
     }
 
-    DeathTime = Phase == EFFCombatPhase::Dead ? DeathTime + DeltaTime : 0.f;
     UAnimSequenceBase* Pose = nullptr;
     float Sample = 0.f;
     if (Combat->IsAttacking())
     {
-        // Normalized pose landmarks. The return cut brings the sword hand from left to
-        // right. The diagonal uses the downward drive without the heavy's long hold.
-        struct FStroke { UAnimSequence* Clip; float Ready, Draw, Finish, Rest; };
-        FStroke Stroke{LightStrike, .06f, .23f, .47f, .96f};
-        if (Combat->IsHeavyAttack()) { Stroke = {HeavyStrike, .06f, .34f, .68f, .96f}; }
-        else if (Combat->GetLightCut() == EFFLightCut::Reverse) { Stroke = {LightStrike, .94f, .50f, .32f, .06f}; }
-        else if (Combat->GetLightCut() == EFFLightCut::Descending) { Stroke = {HeavyStrike, .06f, .53f, .66f, .96f}; }
-        Pose = Stroke.Clip;
+        if (Combat->IsHeavyAttack())
+        {
+            Pose = Combat->IsOverheadAttack() ? OverheadStrike : HeavyStrike;
+        }
+        else
+        {
+            switch (Combat->GetLightCut())
+            {
+            case EFFLightCut::Reverse: Pose = ReturnStrike; break;
+            case EFFLightCut::Descending: Pose = DiagonalStrike; break;
+            default: Pose = OpeningStrike; break;
+            }
+        }
+        // The authored clips divide windup, the matching collision arc, and recovery evenly.
         switch (Phase)
         {
-        case EFFCombatPhase::Windup: Sample = FMath::Lerp(Stroke.Ready, Stroke.Draw, Progress); break;
-        case EFFCombatPhase::Active: Sample = FMath::Lerp(Stroke.Draw, Stroke.Finish, Progress); break;
-        default: Sample = FMath::Lerp(Stroke.Finish, Stroke.Rest, Progress); break;
+        case EFFCombatPhase::Windup: Sample = Progress / 3.f; break;
+        case EFFCombatPhase::Active: Sample = (1.f + Progress) / 3.f; break;
+        default: Sample = (2.f + Progress) / 3.f; break;
+        }
+    }
+    else if (Phase == EFFCombatPhase::Idle && CurrentPose && GetOwner()->GetVelocity().SizeSquared2D() <= 1.)
+    {
+        // Keep a stationary follow-up ready. Once walking has released the pose, don't restart it.
+        const EFFLightCut Previous = Combat->GetContinuableLightCut();
+        if ((Previous == EFFLightCut::Opening && CurrentPose == OpeningStrike)
+            || (Previous == EFFLightCut::Reverse && CurrentPose == ReturnStrike))
+        {
+            Pose = CurrentPose;
+            Sample = 1.f;
         }
     }
     else if (Phase == EFFCombatPhase::Guard)
@@ -352,17 +399,19 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         Sample = FMath::Lerp(.04f, .96f, Progress);
     }
 
-    if (Pose != CurrentPose)
+    if (Pose != CurrentPose || (Pose && !Animation->GetActiveInstanceForMontage(CurrentMontage)))
     {
+        const bool bLinked = (CurrentPose == OpeningStrike && Pose == ReturnStrike)
+            || (CurrentPose == ReturnStrike && Pose == DiagonalStrike);
         if (CurrentMontage)
         {
-            Animation->Montage_Stop(.11f, CurrentMontage);
+            Animation->Montage_Stop(bLinked ? .025f : .11f, CurrentMontage);
         }
         CurrentPose = Pose;
         CurrentMontage = nullptr;
         if (Pose)
         {
-            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, .09f, .11f);
+            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? .025f : .09f, .11f);
             if (CurrentMontage)
             {
                 if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
@@ -374,9 +423,13 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
             }
         }
     }
-    if (CurrentMontage && Pose)
+    if (CurrentMontage)
     {
-        Animation->Montage_SetPosition(CurrentMontage, Pose->GetPlayLength() * Sample);
+        if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
+        {
+            // The paused instance can hold exactly at the last key without advancing sections.
+            Instance->SetPosition(CurrentMontage->GetPlayLength() * Sample);
+        }
     }
 }
 
@@ -389,32 +442,30 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     const double Sway = FMath::Sin(GetWorld()->GetTimeSeconds() * 3.4) * .035;
     FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway)).GetSafeNormal();
     double Length = GuardOffset + BladeLength;
+    const bool bHoldingCut = Phase == EFFCombatPhase::Idle && CurrentPose
+        && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike);
+    if (Combat->IsAttacking() || bHoldingCut)
+    {
+        // All five clips share a grip axis in hand_r space. Follow the wrist through
+        // the draw, follow-through and handoff, even if the fighter has turned.
+        const FVector Grip = CharacterMesh->GetSocketQuaternion(RightHand).RotateVector(FVector(-.8, 0., .6));
+        GripWeight = FMath::Min(1.f, GripWeight + GetWorld()->GetDeltaSeconds() / .09f);
+        Direction = FMath::Lerp(Direction, Grip, GripWeight);
+    }
     if (Combat->IsAttacking())
     {
-        // Match the sampled tip exactly during the active arc, including the boss overhead.
+        // Ease onto the authoritative tip and stay exactly on it throughout contact.
         FVector Base, Tip;
         Combat->GetBladeEndpoints(Base, Tip);
         const FVector ToTip = Tip - Palm;
         float Weight = 1.f;
         if (Phase == EFFCombatPhase::Windup)
         {
-            // Light sweeps draw wide. Heavy attacks rise early and hold before release.
-            const bool bHeavy = Combat->IsHeavyAttack();
-            const float Raise = FMath::SmoothStep(0.f, bHeavy ? .50f : .74f, Progress);
-            // An upright heavy tell stays clear of the player's diagonal guard.
-            FVector Chamber = bHeavy ? FVector(.18, -.08, 1.) : FVector(.11, 1., .16);
-            if (Combat->GetLightCut() == EFFLightCut::Reverse) { Chamber = FVector(.22, -1., .14); }
-            if (Combat->GetLightCut() == EFFLightCut::Descending) { Chamber = FVector(.16, .62, .84); }
-            Direction = FMath::Lerp(Direction, Facing.RotateVector(Chamber), Raise);
-            Weight = FMath::SmoothStep(bHeavy ? .76f : .64f, 1.f, Progress);
+            Weight = FMath::SmoothStep(.86f, 1.f, Progress);
         }
         else if (Phase == EFFCombatPhase::Recovery)
         {
-            // Follow through low and only lift back to ready as control returns.
-            const bool bReverse = Combat->GetLightCut() == EFFLightCut::Reverse;
-            const FVector Low = Facing.RotateVector(FVector(.53, bReverse ? .71 : -.71, -.43));
-            Direction = FMath::Lerp(Low, Direction, FMath::SmoothStep(.38f, 1.f, Progress));
-            Weight = 1.f - FMath::SmoothStep(0.f, .40f, Progress);
+            Weight = 1.f - FMath::SmoothStep(0.f, .12f, Progress);
         }
         Direction = FMath::Lerp(Direction, ToTip.GetSafeNormal(), Weight);
         Length = FMath::Lerp(Length, ToTip.Size(), Weight);
@@ -448,8 +499,20 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
             FMath::SmoothStep(0.f, .65f, DeathTime));
     }
 
+    if (Combat->IsAttacking() || bHoldingCut)
+    {
+        // An interruption (for example, a parry) blends from the last visible direction.
+        GripDirection = Facing.UnrotateVector(Direction.GetSafeNormal());
+    }
+    else if (GripWeight > 0.f)
+    {
+        GripWeight = FMath::Max(0.f, GripWeight - GetWorld()->GetDeltaSeconds() / .11f);
+        Direction = FMath::Lerp(Direction, Facing.RotateVector(GripDirection), GripWeight);
+    }
     Direction.Normalize();
-    const FQuat Aim = FRotationMatrix::MakeFromXZ(Direction, FVector::UpVector).ToQuat();
+    const FQuat Aim = Combat->IsOverheadAttack()
+        ? FRotationMatrix::MakeFromXY(Direction, Facing.GetRightVector()).ToQuat()
+        : FRotationMatrix::MakeFromXZ(Direction, FVector::UpVector).ToQuat();
     Sword->SetWorldLocationAndRotation(Palm, FQuat(Direction, .68) * Aim);
     const double Shaft = Length - GuardOffset - PointLength;
     Steel->SetRelativeScale3D(FVector(Shaft / (BladeLength - PointLength), 1., 1.));
@@ -595,6 +658,10 @@ void UFFDuelPresentation::EndPlay(const EEndPlayReason::Type EndPlayReason)
     }
     if (IsValid(CharacterMesh))
     {
+        if (IsValid(PoseTick))
+        {
+            CharacterMesh->RemoveTickPrerequisiteComponent(PoseTick);
+        }
         UAnimInstance* Animation = CharacterMesh->GetAnimInstance();
         if (Animation && CurrentMontage)
         {
@@ -605,6 +672,11 @@ void UFFDuelPresentation::EndPlay(const EEndPlayReason::Type EndPlayReason)
             CharacterMesh->SetMaterial(Slot, OriginalEnemyMaterials[Slot]);
         }
     }
+    if (IsValid(PoseTick))
+    {
+        PoseTick->DestroyComponent();
+    }
+    PoseTick = nullptr;
     for (int32 Index = Visuals.Num() - 1; Index >= 0; --Index)
     {
         if (IsValid(Visuals[Index]))
