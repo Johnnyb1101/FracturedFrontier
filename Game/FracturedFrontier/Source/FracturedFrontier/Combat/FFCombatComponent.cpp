@@ -251,6 +251,12 @@ bool UFFCombatComponent::DrainSprintStamina(float Seconds)
     return Stamina > 0.;
 }
 
+EFFLightCut UFFCombatComponent::GetContinuableLightCut() const
+{
+    return IsIdleAfterRecovery() && PhaseTime <= LightChainGrace + PhaseClockTolerance
+        ? LightCut : EFFLightCut::None;
+}
+
 bool UFFCombatComponent::TryAttack(bool bHeavy)
 {
     const FFFSwordStrike& Attack = Strike(bHeavy);
@@ -259,8 +265,7 @@ bool UFFCombatComponent::TryAttack(bool bHeavy)
         return false;
     }
     // Buffered and fresh presses meet here after recovery. Never advance on a rejected input.
-    const EFFLightCut Previous = IsIdleAfterRecovery() && PhaseTime <= LightChainGrace + PhaseClockTolerance
-        ? LightCut : EFFLightCut::None;
+    const EFFLightCut Previous = GetContinuableLightCut();
     Spend(Attack.Cost);
     bHeavyAttack = bHeavy;
     SwingForward = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
