@@ -93,21 +93,23 @@ void UFFCombatComponent::ResumeAfterFracture()
 
 void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const
 {
-    // Tilt the entire sweep plane, keeping the same reach, arc length and center contact.
     FVector Axis = FVector::UpVector;
-    if (IsBellbreaker() && IsHeavyAttack())
+    float Angle = FMath::Lerp(HalfArc, -HalfArc, Alpha);
+    if (IsOverheadAttack())
     {
         Axis = FVector::CrossProduct(SwingForward, FVector::UpVector);
+        if (GetLightCut() == EFFLightCut::Descending && Alpha > .5f)
+        {
+            // Carry center speed into the follow-through, then brake above the floor.
+            // At full reach a 60-degree drop would drive the tip 31 cm underground.
+            Angle = FMath::CubicInterp(0.f, -HalfArc, -36.f, 0.f, 2.f * Alpha - 1.f);
+        }
     }
     else if (GetLightCut() == EFFLightCut::Reverse)
     {
-        Axis = -FVector::UpVector;
+        Axis = -FVector::UpVector.RotateAngleAxis(48.f, SwingForward);
     }
-    else if (GetLightCut() == EFFLightCut::Descending)
-    {
-        Axis = FVector::UpVector.RotateAngleAxis(35.f, SwingForward);
-    }
-    const FVector Direction = SwingForward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
+    const FVector Direction = SwingForward.RotateAngleAxis(Angle, Axis);
     Base = Origin + Direction * HiltDistance;
     Tip = Origin + Direction * GetReach();
 }

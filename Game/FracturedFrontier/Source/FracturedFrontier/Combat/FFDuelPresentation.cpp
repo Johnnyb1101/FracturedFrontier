@@ -534,9 +534,24 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         Direction = FMath::Lerp(Direction, Facing.RotateVector(GripDirection), GripWeight);
     }
     Direction.Normalize();
-    const FQuat Aim = Combat->IsOverheadAttack()
-        ? FRotationMatrix::MakeFromXY(Direction, Facing.GetRightVector()).ToQuat()
-        : FRotationMatrix::MakeFromXZ(Direction, FVector::UpVector).ToQuat();
+    // The rising cut can pass vertical before the next click. Ease into the
+    // overhead grip while the blade still has a well-defined horizontal heading.
+    float OverheadWeight = 0.f;
+    if (Combat->IsOverheadAttack() || (bUseGrip && CurrentPose == DiagonalStrike))
+    {
+        OverheadWeight = 1.f;
+    }
+    else if (CurrentPose == ReturnStrike && Phase == EFFCombatPhase::Recovery)
+    {
+        OverheadWeight = FMath::SmoothStep(.08f, .48f, Progress);
+    }
+    else if (!bUseGrip && GripDirection.Z > .88)
+    {
+        OverheadWeight = GripWeight;
+    }
+    const FVector Crossguard = FMath::Lerp(FVector::CrossProduct(FVector::UpVector, Direction),
+        Facing.GetRightVector(), OverheadWeight);
+    const FQuat Aim = FRotationMatrix::MakeFromXY(Direction, Crossguard).ToQuat();
     Sword->SetWorldLocationAndRotation(Palm, FQuat(Direction, .68) * Aim);
     const double Shaft = Length - GuardOffset - PointLength;
     Steel->SetRelativeScale3D(FVector(Shaft / (BladeLength - PointLength), 1., 1.));
