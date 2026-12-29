@@ -31,7 +31,9 @@ namespace
     constexpr float DodgeCost = 28.f;
     constexpr double SprintCostPerSecond = 5.;
     constexpr float DodgeDuration = .40f;
-    constexpr float DodgeDistance = 180.f;
+    constexpr float DodgeDistance = 340.f;
+    constexpr float DodgeLaunchSpeed = 1050.f;
+    constexpr float DodgeExitSpeed = 750.f;
     constexpr float DodgeRecovery = .20f;
     // Accumulating frame deltas as floats can undershoot an exact boundary by a fraction of a microsecond.
     constexpr float PhaseClockTolerance = .0000005f;
@@ -47,10 +49,11 @@ namespace
 
     float RollTravelAt(float Age)
     {
-        // Push off at 1.8x average speed. The extra distance and its slope both
-        // vanish at the end, preserving range and the handoff to held movement.
+        // Every roll eases from the same push-off to sprint speed. Held movement
+        // caps the handoff at the current walk or sprint speed during recovery.
         const float T = FMath::Clamp(Age / DodgeDuration, 0.f, 1.f);
-        return DodgeDistance * T * (1.f + .8f * FMath::Square(1.f - T));
+        return FMath::CubicInterp(0.f, DodgeLaunchSpeed * DodgeDuration,
+            DodgeDistance, DodgeExitSpeed * DodgeDuration, T);
     }
 
     bool InParryWindow(float Age)
@@ -309,7 +312,7 @@ bool UFFCombatComponent::TryDodge(FVector WorldDirection)
 
 float UFFCombatComponent::GetRollExitSpeed() const
 {
-    return bEndedRollTravel ? DodgeDistance / DodgeDuration : 0.f;
+    return bEndedRollTravel ? DodgeExitSpeed : 0.f;
 }
 
 void UFFCombatComponent::MoveRoll(float Seconds)

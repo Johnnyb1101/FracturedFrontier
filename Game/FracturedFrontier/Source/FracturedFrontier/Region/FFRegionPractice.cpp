@@ -118,7 +118,8 @@ void AFFRegionSession::StartPractice(bool bBoss)
     BossView->UpdateFloor(*Mine);
     BossView->ShowFracture(false);
     const double Height = Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.15;
-    const FVector Start = bBoss ? FVector(FFBellCourt::CenterX, 3000., Height) : FVector(5220., 0., Height);
+    // Leave room for a full back roll and 50 cm of clearance before retreating.
+    const FVector Start = bBoss ? FVector(FFBellCourt::CenterX, 3060., Height) : FVector(5220., 0., Height);
     const FRotator Facing(0., bBoss ? 90. : 0., 0.);
     if (!IsSafePosition(Start) || !Player->TeleportTo(Start, Facing, false, true))
     {

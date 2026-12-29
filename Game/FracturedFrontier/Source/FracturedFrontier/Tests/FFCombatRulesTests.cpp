@@ -203,13 +203,14 @@ bool FFFCombatDefenseTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Dodge available"), Player->TryDodge(FVector::RightVector));
     TestFalse(TEXT("Startup exposed"), Player->IsInvulnerable());
     Duel.Advance(Player, .1f);
-    Duel.Advance(Enemy, .1f);
+    // Continue the swing far enough across the 100 cm lateral push-off to reach the capsule.
+    Duel.Advance(Enemy, .14f);
     TestTrue(TEXT("Dodge avoids actual contact"), Duel.Results.Num() == 1 && Duel.Results[0] == EFFCombatResult::Dodged);
     TestEqual(TEXT("Dodge costs stamina"), Player->GetStamina(), 72.f);
     Duel.Advance(Player, .21f);
     TestFalse(TEXT("Dodge ends invulnerability before movement stops"), Player->IsInvulnerable());
     Duel.Advance(Player, .11f);
-    TestTrue(TEXT("Directional movement"), Player->GetOwner()->GetActorLocation().Equals(FVector(0, 180, 0), .1));
+    TestTrue(TEXT("Directional roll travels 340 cm"), Player->GetOwner()->GetActorLocation().Equals(FVector(0, 340, 0), .1));
     TestFalse(TEXT("No chaining through recovery"), Player->TryDodge(FVector::RightVector));
     Duel.Advance(Player, .2f);
     TestTrue(TEXT("Dodge recovery ends"), Player->IsIdle());

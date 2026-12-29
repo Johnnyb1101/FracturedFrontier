@@ -35,6 +35,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         FVector RecoveryStart = FVector::ZeroVector;
         float StaminaBefore = 0.f;
         float WalkSpeed = 0.f;
+        double EntryFrameSeconds = 0.;
         double SprintStart = 0.;
         bool bFailed = false;
     };
@@ -101,6 +102,22 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         });
         Tap(EKeys::SpaceBar);
         Key(EKeys::RightMouseButton, IE_Released);
+    };
+    auto TapDirectedRoll = [Wait, SendKey](FKey Direction)
+    {
+        Wait(TEXT("press direction and Space together"), [SendKey, Direction](AFFRegionSession& Session, auto&)
+        {
+            SendKey(Session, Direction, IE_Pressed);
+            SendKey(Session, EKeys::SpaceBar, IE_Pressed);
+            return true;
+        });
+        Wait(TEXT("release direction and Space once rolling"), [SendKey, Direction](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (!Combat.IsDodging()) { return false; }
+            SendKey(Session, Direction, IE_Released);
+            SendKey(Session, EKeys::SpaceBar, IE_Released);
+            return true;
+        });
     };
     auto Stand = [Wait, Run](FVector Point, FRotator View)
     {
@@ -201,10 +218,11 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
             bWalkSpeed &= Movement.MaxWalkSpeed == Run->WalkSpeed;
             bStaminaSteady &= Combat.GetStamina() == Run->StaminaBefore - 28.f;
             const double T = Combat.GetPhaseProgress();
-            const double ExpectedTravel = 180. * T + 144. * T * FMath::Square(1. - T);
+            const double ExpectedTravel = T * (420. - T * (120. - 40. * T));
             bTravelLocked &= PlanarDelta.Equals(Diagonal * ExpectedTravel, 5.);
-            // Compare each sample to the arc so a frame need not land exactly at the peak.
-            const double ExpectedLift = FMath::Max(0., 30. * (1. - FMath::Square((12. * T - 4.) / 3.)));
+            // The arc spans frames 1 through 7 at 30 Hz during the 0.4 s travel.
+            const double Frame = .4 * T * 30.;
+            const double ExpectedLift = FMath::Max(0., 30. * (1. - FMath::Square((Frame - 4.) / 3.)));
             bSawLaunch |= ExpectedLift > 1.;
             bLiftMatches &= FMath::IsNearlyEqual(Player.GetMesh()->GetRelativeLocation().Z - Run->MeshRest.Z, ExpectedLift, .1);
             return false;
@@ -213,7 +231,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Sprint cannot raise walk speed during roll travel"), bWalkSpeed);
         TestTrue(TEXT("Sprint spends no stamina during roll travel"), bStaminaSteady);
         TestTrue(TEXT("Held movement follows the push-off curve in the locked direction"), bTravelLocked);
-        TestTrue(TEXT("The body lifts 30 cm between push-off and shoulder contact"), bSawLaunch && bLiftMatches);
+        TestTrue(TEXT("The body follows the 30 cm arc from push-off to shoulder contact"), bSawLaunch && bLiftMatches);
         TestTrue(TEXT("The body lands before recovery"), Player.GetMesh()->GetRelativeLocation().Equals(Run->MeshRest, .1));
         TestTrue(TEXT("The follow camera holds its view during the roll"), bCameraSteady);
         TestTrue(TEXT("Movement ends before roll recovery"), Combat.IsRollCommitted());
@@ -221,8 +239,8 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
         const double Distance = FVector::DotProduct(PlanarDelta, Diagonal);
         // The first recovery sample can already include a frame of ordinary movement.
         const double OneFrameOfMovement = Movement.MaxWalkSpeed * Session.GetWorld()->GetDeltaSeconds();
-        TestTrue(TEXT("The 180 cm roll hands off to recovery on the locked direction"),
-            Distance >= 175. && Distance <= 185. + OneFrameOfMovement
+        TestTrue(TEXT("The 340 cm roll hands off to recovery on the locked direction"),
+            Distance >= 335. && Distance <= 345. + OneFrameOfMovement
             && (PlanarDelta - Diagonal * Distance).IsNearlyZero(5.));
         return true;
     });
@@ -286,12 +304,13 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         if (Combat.IsRollCommitted()) { return false; }
         const FVector Delta = Session.Player->GetActorLocation() - Run->Start;
-        TestTrue(TEXT("The neutral roll travels 180 cm backward"),
-            FVector(Delta.X, Delta.Y, 0.).Equals(-FVector::ForwardVector * 180., 5.));
+        TestTrue(TEXT("The neutral roll travels 340 cm backward"),
+            FVector(Delta.X, Delta.Y, 0.).Equals(-FVector::ForwardVector * 340., 5.));
         return true;
     });
 
-    Stand(FVector(5220., 0., 96.), FRotator::ZeroRotator);
+    // Two back rolls leave enough room west of the challenge mark; the repeat roll goes sideways.
+    Stand(FVector(5300., 0., 96.), FRotator::ZeroRotator);
     TapRoll();
     Wait(TEXT("roll on the Warden challenge mark"), [](auto&, UFFCombatComponent& Combat) { return Combat.IsDodging(); });
     Tap(EKeys::F);
@@ -338,11 +357,12 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     {
         return Combat.IsGuarding() && Combat.GetStamina() == Combat.GetMaxStamina();
     });
-    Tap(EKeys::SpaceBar);
+    TapDirectedRoll(EKeys::D);
     Wait(TEXT("roll again without releasing RMB"), [this](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Combat.IsDodging()) { return false; }
         TestTrue(TEXT("The second roll starts in the same fight"), Session.Mine->IsFighting());
+        TestTrue(TEXT("The repeat roll goes across the gallery"), Combat.GetDodgeDirection().Equals(FVector::RightVector, .01));
         TestEqual(TEXT("Rolling from restored guard spends the full 28 stamina"),
             Combat.GetStamina(), Combat.GetMaxStamina() - 28.f);
         return true;
@@ -359,7 +379,9 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     // Retreat must not cancel a roll in progress or pay back its stamina.
     Wait(TEXT("recover inside the mine"), [](auto&, UFFCombatComponent& Combat) { return Combat.IsIdle(); });
     Stand(FVector(4630., 0., 96.), FRotator::ZeroRotator);
-    TapRoll();
+    Key(EKeys::RightMouseButton, IE_Pressed);
+    TapDirectedRoll(EKeys::S);
+    Key(EKeys::RightMouseButton, IE_Released);
     Wait(TEXT("roll out of the mine fight"), [this](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (Session.Mine->IsFighting()) { return false; }
@@ -370,7 +392,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("finish the retreat roll"), [this](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Combat.IsIdle()) { return false; }
-        TestTrue(TEXT("Exit roll finishes its full travel"), FMath::IsNearlyEqual(Session.Player->GetActorLocation().X, 4450., 4.));
+        TestTrue(TEXT("Exit roll finishes its full travel"), FMath::IsNearlyEqual(Session.Player->GetActorLocation().X, 4290., 4.));
         return true;
     });
     // Change the key after takeoff. Travel stays locked, then held input takes over in recovery.
@@ -421,13 +443,101 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
             {
                 if (Combat.IsRollCommitted() && Delta.X < 5.) { return false; }
                 TestTrue(TEXT("W to A steers immediately after travel, not mid-roll"),
-                    Combat.IsRollCommitted() && Delta.X >= 5. && FMath::IsNearlyEqual(Delta.Y, 180., 4.));
+                    Combat.IsRollCommitted() && Delta.X >= 5. && FMath::IsNearlyEqual(Delta.Y, 340., 4.));
                 SendKey(Session, EKeys::A, IE_Released);
             }
             else
             {
-                TestTrue(TEXT("Released direction still rolls 180 cm"), FVector(Delta.X, Delta.Y, 0.).Equals(Expected * 180., 4.));
+                TestTrue(TEXT("Released direction still rolls 340 cm"), FVector(Delta.X, Delta.Y, 0.).Equals(Expected * 340., 4.));
+                TestTrue(TEXT("Released direction does not carry exit velocity"),
+                    Session.Player->GetCharacterMovement()->Velocity.IsNearlyZero());
             }
+            return true;
+        });
+    }
+
+    struct FMovingRoll { const TCHAR* Label; bool bStartSprinting; bool bReleaseSprint; };
+    const FMovingRoll MovingRolls[] = {
+        {TEXT("Walking entry"), false, false},
+        {TEXT("Sprinting entry"), true, false},
+        {TEXT("Sprinting entry with Shift released during travel"), true, true}
+    };
+    for (const FMovingRoll& Case : MovingRolls)
+    {
+        Stand(Meadow, MeadowView);
+        Wait(TEXT("start each moving entry at full stamina"), [](auto&, UFFCombatComponent& Combat)
+        {
+            Combat.ResetCombat();
+            return true;
+        });
+        if (Case.bStartSprinting)
+        {
+            Key(EKeys::LeftShift, IE_Pressed);
+        }
+        Key(EKeys::W, IE_Pressed);
+        Key(EKeys::RightMouseButton, IE_Pressed);
+        Wait(TEXT("reach walking or sprinting speed before requesting the roll"),
+            [this, Run, SendKey, Case](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            const auto& Movement = *Session.Player->GetCharacterMovement();
+            const float EntrySpeed = Case.bStartSprinting ? 750.f : Run->WalkSpeed;
+            if (Movement.Velocity.Y < EntrySpeed - 1.) { return false; }
+            TestTrue(FString(Case.Label) + TEXT(" reaches entry speed before rolling"), Combat.IsIdle()
+                && FMath::IsNearlyEqual(Movement.Velocity.Y, static_cast<double>(EntrySpeed), 1.));
+            Run->Start = Session.Player->GetActorLocation();
+            Run->EntryFrameSeconds = Session.GetWorld()->GetDeltaSeconds();
+            Run->StaminaBefore = Combat.GetStamina();
+            SendKey(Session, EKeys::SpaceBar, IE_Pressed);
+            return true;
+        });
+        Wait(FString(Case.Label) + TEXT(" to start the roll"),
+            [this, Run, SendKey, Case](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (!Combat.IsDodging()) { return false; }
+            TestTrue(FString(Case.Label) + TEXT(" locks the same direction"),
+                Combat.GetDodgeDirection().Equals(FVector::RightVector, .01));
+            const float Cost = Run->StaminaBefore - Combat.GetStamina();
+            const double SprintCost = Case.bStartSprinting ? 5. * Session.GetWorld()->GetDeltaSeconds() : 0.;
+            TestTrue(FString(Case.Label) + TEXT(" charges 28 stamina plus at most one last sprint frame"),
+                Cost >= 27.999f && Cost <= 28.001 + SprintCost);
+            Run->StaminaBefore = Combat.GetStamina();
+            SendKey(Session, EKeys::SpaceBar, IE_Released);
+            SendKey(Session, EKeys::RightMouseButton, IE_Released);
+            if (Case.bReleaseSprint)
+            {
+                SendKey(Session, EKeys::LeftShift, IE_Released);
+            }
+            return true;
+        });
+        Wait(TEXT("check moving roll travel and the first recovery step"),
+            [this, Run, SendKey, Case, bSawTravel = false, bMatchedTravel = true, bStaminaSteady = true](
+                AFFRegionSession& Session, UFFCombatComponent& Combat) mutable
+        {
+            const auto& Movement = *Session.Player->GetCharacterMovement();
+            const double Distance = Session.Player->GetActorLocation().Y - Run->Start.Y;
+            const double EntrySpeed = Case.bStartSprinting ? 750. : Run->WalkSpeed;
+            const double SampleSeconds = Session.GetWorld()->GetDeltaSeconds();
+            const double EntryAllowance = EntrySpeed * FMath::Max(Run->EntryFrameSeconds, SampleSeconds);
+            if (Combat.IsDodging())
+            {
+                const double T = Combat.GetPhaseProgress();
+                const double ExpectedTravel = T * (420. - T * (120. - 40. * T));
+                bSawTravel = true;
+                bMatchedTravel &= Distance >= ExpectedTravel - 4. && Distance <= ExpectedTravel + EntryAllowance + 4.;
+                bStaminaSteady &= FMath::IsNearlyEqual(Combat.GetStamina(), Run->StaminaBefore, .001f);
+                return false;
+            }
+            const double RecoverySpeed = Case.bStartSprinting && !Case.bReleaseSprint ? 750. : Run->WalkSpeed;
+            if (Combat.IsRollCommitted() && Movement.Velocity.IsNearlyZero()) { return false; }
+            TestTrue(FString(Case.Label) + TEXT(" follows the same push-off curve"), bSawTravel && bMatchedTravel);
+            TestTrue(FString(Case.Label) + TEXT(" adds no sprint drain during travel"), bStaminaSteady);
+            TestTrue(FString(Case.Label) + TEXT(" finishes 340 cm of travel before ordinary movement"),
+                Distance >= 336. && Distance <= 344. + EntryAllowance + 2. * SampleSeconds * RecoverySpeed);
+            TestTrue(FString(Case.Label) + TEXT(" hands off to the speed allowed by held input"),
+                Combat.IsRollCommitted() && FMath::IsNearlyEqual(Movement.Velocity.Y, RecoverySpeed, 1.)
+                && FMath::Abs(Movement.Velocity.X) < 1.);
+            SendKey(Session, EKeys::W, IE_Released);
+            SendKey(Session, EKeys::LeftShift, IE_Released);
             return true;
         });
     }
