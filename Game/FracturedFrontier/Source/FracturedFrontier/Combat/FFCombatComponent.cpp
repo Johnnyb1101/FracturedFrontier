@@ -28,6 +28,7 @@ namespace
     constexpr float StaminaRecoveryPerSecond = 26.f;
     constexpr float GuardRecoveryScale = .5f;
     constexpr float ParryWindow = .24f;
+    constexpr float LightChainGrace = .30f;
     constexpr float DodgeCost = 28.f;
     constexpr double SprintCostPerSecond = 5.;
     constexpr float DodgeDuration = .40f;
@@ -92,9 +93,20 @@ void UFFCombatComponent::ResumeAfterFracture()
 
 void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const
 {
-    // Only the boss's overhead uses a vertical arc.
-    const FVector Axis = IsBellbreaker() && IsHeavyAttack()
-        ? FVector::CrossProduct(SwingForward, FVector::UpVector) : FVector::UpVector;
+    // Tilt the entire sweep plane, keeping the same reach, arc length and center contact.
+    FVector Axis = FVector::UpVector;
+    if (IsBellbreaker() && IsHeavyAttack())
+    {
+        Axis = FVector::CrossProduct(SwingForward, FVector::UpVector);
+    }
+    else if (GetLightCut() == EFFLightCut::Reverse)
+    {
+        Axis = -FVector::UpVector;
+    }
+    else if (GetLightCut() == EFFLightCut::Descending)
+    {
+        Axis = FVector::UpVector.RotateAngleAxis(35.f, SwingForward);
+    }
     const FVector Direction = SwingForward.RotateAngleAxis(FMath::Lerp(HalfArc, -HalfArc, Alpha), Axis);
     Base = Origin + Direction * HiltDistance;
     Tip = Origin + Direction * GetReach();
@@ -137,6 +149,7 @@ void UFFCombatComponent::SetDamageBonus(float DamageBonus)
 void UFFCombatComponent::ResetCombat(float NewHealth)
 {
     DodgeTickTime = -1.;
+    LightCut = EFFLightCut::None;
     EnterPhase(EFFCombatPhase::Idle);
     Health = NewHealth < 0.f ? MaxHealth : NewHealth == 0.f ? 1.f : FMath::Min(NewHealth, MaxHealth);
     bSecondPhase = false;
@@ -197,6 +210,8 @@ void UFFCombatComponent::EnterPhase(EFFCombatPhase Next, float Duration)
     if (Next != EFFCombatPhase::Active && Next != EFFCombatPhase::Recovery)
     {
         bSwordAction = Next == EFFCombatPhase::Windup;
+        // Only a completed sword recovery can carry a cut into the next idle period.
+        if (Next != EFFCombatPhase::Idle) { LightCut = EFFLightCut::None; }
     }
 }
 
@@ -243,11 +258,19 @@ bool UFFCombatComponent::TryAttack(bool bHeavy)
     {
         return false;
     }
+    // Buffered and fresh presses meet here after recovery. Never advance on a rejected input.
+    const EFFLightCut Previous = IsIdleAfterRecovery() && PhaseTime <= LightChainGrace + PhaseClockTolerance
+        ? LightCut : EFFLightCut::None;
     Spend(Attack.Cost);
     bHeavyAttack = bHeavy;
     SwingForward = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
     PreviousOrigin = GetOwner()->GetActorLocation() + ChestOffset;
     EnterPhase(EFFCombatPhase::Windup, Attack.Windup);
+    if (!IsEnemy() && !bHeavy)
+    {
+        LightCut = Previous == EFFLightCut::Opening ? EFFLightCut::Reverse
+            : Previous == EFFLightCut::Reverse ? EFFLightCut::Descending : EFFLightCut::Opening;
+    }
     return true;
 }
 

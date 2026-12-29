@@ -17,6 +17,11 @@ enum class EFFCombatResult : uint8
     Hit, Blocked, Parried, GuardBroken, Dodged, Killed
 };
 
+enum class EFFLightCut : uint8
+{
+    None, Opening, Reverse, Descending
+};
+
 /** The accepted world-space sample, even when a frame crossed the entire swing. */
 struct FFFSwordContact
 {
@@ -77,6 +82,7 @@ public:
     bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
     bool IsAttacking() const { return bSwordAction; }
     bool IsHeavyAttack() const { return bSwordAction && bHeavyAttack; }
+    EFFLightCut GetLightCut() const { return bSwordAction ? LightCut : EFFLightCut::None; }
     bool IsGuarding() const { return Phase == EFFCombatPhase::Guard; }
     bool IsDodging() const { return Phase == EFFCombatPhase::Dodge; }
     bool IsRollCommitted() const { return IsDodging() || (Phase == EFFCombatPhase::Recovery && !bSwordAction); }
@@ -153,6 +159,7 @@ private:
     bool bRecovered = false;
     bool bSwordAction = false;
     bool bHeavyAttack = false;
+    EFFLightCut LightCut = EFFLightCut::None;
     FVector SwingForward = FVector::ForwardVector;
     FVector PreviousOrigin = FVector::ZeroVector;
     FVector DodgeDirection = FVector::ZeroVector;

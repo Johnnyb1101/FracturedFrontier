@@ -320,16 +320,19 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     float Sample = 0.f;
     if (Combat->IsAttacking())
     {
-        Pose = Combat->IsHeavyAttack() ? HeavyStrike : LightStrike;
-        // The light clip crosses the body earlier. Keep the hand on the weapon side
-        // until the active arc starts, then let it lead the point into the follow-through.
-        const float Draw = Combat->IsHeavyAttack() ? .34f : .23f;
-        const float Finish = Combat->IsHeavyAttack() ? .68f : .47f;
+        // Normalized pose landmarks. The return cut brings the sword hand from left to
+        // right. The diagonal uses the downward drive without the heavy's long hold.
+        struct FStroke { UAnimSequence* Clip; float Ready, Draw, Finish, Rest; };
+        FStroke Stroke{LightStrike, .06f, .23f, .47f, .96f};
+        if (Combat->IsHeavyAttack()) { Stroke = {HeavyStrike, .06f, .34f, .68f, .96f}; }
+        else if (Combat->GetLightCut() == EFFLightCut::Reverse) { Stroke = {LightStrike, .94f, .50f, .32f, .06f}; }
+        else if (Combat->GetLightCut() == EFFLightCut::Descending) { Stroke = {HeavyStrike, .06f, .53f, .66f, .96f}; }
+        Pose = Stroke.Clip;
         switch (Phase)
         {
-        case EFFCombatPhase::Windup: Sample = FMath::Lerp(.06f, Draw, Progress); break;
-        case EFFCombatPhase::Active: Sample = FMath::Lerp(Draw, Finish, Progress); break;
-        default: Sample = FMath::Lerp(Finish, .96f, Progress); break;
+        case EFFCombatPhase::Windup: Sample = FMath::Lerp(Stroke.Ready, Stroke.Draw, Progress); break;
+        case EFFCombatPhase::Active: Sample = FMath::Lerp(Stroke.Draw, Stroke.Finish, Progress); break;
+        default: Sample = FMath::Lerp(Stroke.Finish, Stroke.Rest, Progress); break;
         }
     }
     else if (Phase == EFFCombatPhase::Guard)
@@ -399,14 +402,17 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
             const bool bHeavy = Combat->IsHeavyAttack();
             const float Raise = FMath::SmoothStep(0.f, bHeavy ? .50f : .74f, Progress);
             // An upright heavy tell stays clear of the player's diagonal guard.
-            const FVector Chamber = bHeavy ? FVector(.18, -.08, 1.) : FVector(.11, 1., .16);
+            FVector Chamber = bHeavy ? FVector(.18, -.08, 1.) : FVector(.11, 1., .16);
+            if (Combat->GetLightCut() == EFFLightCut::Reverse) { Chamber = FVector(.22, -1., .14); }
+            if (Combat->GetLightCut() == EFFLightCut::Descending) { Chamber = FVector(.16, .62, .84); }
             Direction = FMath::Lerp(Direction, Facing.RotateVector(Chamber), Raise);
             Weight = FMath::SmoothStep(bHeavy ? .76f : .64f, 1.f, Progress);
         }
         else if (Phase == EFFCombatPhase::Recovery)
         {
             // Follow through low and only lift back to ready as control returns.
-            const FVector Low = Facing.RotateVector(FVector(.53, -.71, -.43));
+            const bool bReverse = Combat->GetLightCut() == EFFLightCut::Reverse;
+            const FVector Low = Facing.RotateVector(FVector(.53, bReverse ? .71 : -.71, -.43));
             Direction = FMath::Lerp(Low, Direction, FMath::SmoothStep(.38f, 1.f, Progress));
             Weight = 1.f - FMath::SmoothStep(0.f, .40f, Progress);
         }
