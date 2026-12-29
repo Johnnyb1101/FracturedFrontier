@@ -115,23 +115,42 @@ bool FFFSwordChainContactTest::RunTest(const FString& Parameters)
         Duel.Advance(LightActive);
         Duel.Player->GetBladeEndpoints(Base, EndTip);
 
-        const double LateralSign = Cuts[Index] == EFFLightCut::Reverse ? -1. : 1.;
-        TestTrue(Cut + TEXT(" crosses from the expected side"),
-            LateralSign * StartTip.Y > 0. && LateralSign * EndTip.Y < 0.);
-        const double ChestHeight = Duel.Player->GetOwner()->GetActorLocation().Z + 12.;
+        const FVector Chest(0., 0., 12.);
+        const double LateralTravel = 160. * FMath::Sin(FMath::DegreesToRadians(60.));
+        FVector StartOffset(80., LateralTravel, 0.);
+        if (Cuts[Index] == EFFLightCut::Reverse)
+        {
+            const double Rise = FMath::DegreesToRadians(48.);
+            StartOffset.Y = -LateralTravel * FMath::Cos(Rise);
+            StartOffset.Z = -LateralTravel * FMath::Sin(Rise);
+        }
+        else if (Cuts[Index] == EFFLightCut::Descending)
+        {
+            StartOffset.Y = 0.;
+            StartOffset.Z = LateralTravel;
+        }
+        TestTrue(Cut + TEXT(" starts at the expected side and height"),
+            StartTip.Equals(Chest + StartOffset, .1));
+        FVector EndOffset(StartOffset.X, -StartOffset.Y, -StartOffset.Z);
         if (Cuts[Index] == EFFLightCut::Descending)
         {
-            TestTrue(TEXT("Descending cut passes from above the chest to below it"),
-                StartTip.Z > ChestHeight && EndTip.Z < ChestHeight);
+            const double Finish = FMath::DegreesToRadians(36.);
+            EndOffset = 160. * FVector(FMath::Cos(Finish), 0., -FMath::Sin(Finish));
         }
+        TestTrue(Cut + TEXT(" finishes at the expected side and height"), EndTip.Equals(Chest + EndOffset, .1));
         if (TestTrue(Cut + TEXT(" delivers one blade hit"),
             Duel.Contacts.Num() == Index + 1 && Duel.Contacts.Last().Result == EFFCombatResult::Hit))
         {
             const auto& Contact = Duel.Contacts.Last().Contact;
-            TestTrue(Cut + TEXT(" reaches a centered target before crossing its centerline"), LateralSign * Contact.Tip.Y > 0.);
             if (Cuts[Index] == EFFLightCut::Descending)
             {
-                TestTrue(TEXT("Descending contact samples the height of the diagonal sweep"), Contact.Tip.Z > ChestHeight);
+                TestTrue(TEXT("Descending contact comes from above in the forward plane"),
+                    Contact.Tip.Z > Chest.Z && FMath::Abs(Contact.Tip.Y) < .1);
+            }
+            else
+            {
+                TestTrue(Cut + TEXT(" reaches a centered target before crossing its centerline"),
+                    StartOffset.Y * Contact.Tip.Y > 0.);
             }
         }
         TestEqual(Cut + TEXT(" deals 24 damage"), Duel.Warden->GetHealth(), 100.f - 24.f * (Index + 1));
@@ -147,6 +166,18 @@ bool FFFSwordChainContactTest::RunTest(const FString& Parameters)
         TestEqual(Cut + TEXT(" cannot hit twice"), Duel.Contacts.Num(), Index + 1);
     }
     TestTrue(TEXT("A fourth light wraps to opening"), Duel.StartCut(EFFLightCut::Opening));
+
+    Duel.Reset(OutOfReach);
+    for (const EFFLightCut Cut : {EFFLightCut::Opening, EFFLightCut::Reverse})
+    {
+        TestTrue(TEXT("Prime the overhead cut out of reach"), Duel.StartCut(Cut));
+        Duel.Advance(.641f);
+    }
+    Duel.Warden->GetOwner()->SetActorLocation(ContactLocation + FVector(0., 65., 0.));
+    TestTrue(TEXT("Start the overhead cut with a target to the side"), Duel.StartCut(EFFLightCut::Descending));
+    Duel.AdvanceAtRate(LightWindup + LightActive, 60);
+    TestTrue(TEXT("Overhead misses a nearby target outside the forward plane"), Duel.Contacts.IsEmpty());
+    TestEqual(TEXT("Off-center target takes no damage"), Duel.Warden->GetHealth(), 100.f);
     return true;
 }
 

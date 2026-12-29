@@ -82,7 +82,7 @@ public:
     bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
     bool IsAttacking() const { return bSwordAction; }
     bool IsHeavyAttack() const { return bSwordAction && bHeavyAttack; }
-    bool IsOverheadAttack() const { return IsHeavyAttack() && IsBellbreaker(); }
+    bool IsOverheadAttack() const { return (IsHeavyAttack() && IsBellbreaker()) || GetLightCut() == EFFLightCut::Descending; }
     EFFLightCut GetLightCut() const { return bSwordAction ? LightCut : EFFLightCut::None; }
     EFFLightCut GetContinuableLightCut() const;
     bool IsGuarding() const { return Phase == EFFCombatPhase::Guard; }

@@ -101,6 +101,7 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
         bool bContinuous = true;
         bool bBentElbow = true;
         bool bGripFollowsArc = true;
+        bool bFixedRoot = true;
         double MaxForwardReach = 0.;
         double MaxFootDrift = 0.;
         double MaxTorsoTurn = 0.;
@@ -124,16 +125,23 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
                 // Verify the authored wrist follows the cut even before the visible tip
                 // is pinned to the combat sample. Forward is +Y in the mannequin mesh.
                 FVector Axis = FVector::UpVector;
-                if (ClipIndex == Return) { Axis = -Axis; }
-                if (ClipIndex == Diagonal) { Axis = Axis.RotateAngleAxis(35., FVector::RightVector); }
-                if (ClipIndex == Overhead) { Axis = FVector::ForwardVector; }
+                if (ClipIndex == Return) { Axis = (-Axis).RotateAngleAxis(48., FVector::RightVector); }
+                if (ClipIndex == Diagonal || ClipIndex == Overhead) { Axis = FVector::ForwardVector; }
                 const double Alpha = static_cast<double>(Step - StepsPerPhase) / StepsPerPhase;
-                const FVector Arc = FVector::RightVector.RotateAngleAxis(60. - 120. * Alpha, Axis);
+                double Angle = 60. - 120. * Alpha;
+                if (ClipIndex == Diagonal && Alpha > .5)
+                {
+                    const double Down = 2. * Alpha - 1.;
+                    Angle = -Down * (60. - 12. * Down - 12. * Down * Down);
+                }
+                const FVector Arc = FVector::RightVector.RotateAngleAxis(Angle, Axis);
                 const FVector Grip = Sample.Rotation(Hand).RotateVector(FVector(-.8, 0., .6));
                 bGripFollowsArc &= FVector::DotProduct(Grip, Arc) > .98;
             }
             MaxFootDrift = FMath::Max(MaxFootDrift, FVector::Dist(Sample.Position(LeftFoot), Start.Position(LeftFoot)));
             MaxFootDrift = FMath::Max(MaxFootDrift, FVector::Dist(Sample.Position(RightFoot), Start.Position(RightFoot)));
+            bFixedRoot &= Sample.Position(Root).Equals(Paths[Open][0].Position(Root), .5)
+                && Sample.Rotation(Root).AngularDistance(Paths[Open][0].Rotation(Root)) < .02;
             MaxTorsoTurn = FMath::Max(MaxTorsoTurn, Sample.Rotation(Spine).AngularDistance(Start.Rotation(Spine)));
             const FVector ShoulderToElbow = Sample.Position(Elbow) - Sample.Position(Shoulder);
             const FVector ElbowToHand = Sample.Position(Hand) - Sample.Position(Elbow);
@@ -151,7 +159,37 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
         TestTrue(Name + TEXT(" aligns the grip with the active arc"), bGripFollowsArc);
         TestTrue(FString::Printf(TEXT("%s avoids a straight forward thrust (reach ratio %.2f)"), *Name, MaxForwardReach),
             MaxForwardReach < .92);
-        TestTrue(FString::Printf(TEXT("%s keeps the feet planted (drift %.2f cm)"), *Name, MaxFootDrift), MaxFootDrift < 7.);
+        if (ClipIndex <= Diagonal)
+        {
+            TestTrue(Name + TEXT(" keeps the root fixed throughout the combo"), bFixedRoot);
+            // Every click can be the last. Step onto the leading foot, transfer
+            // weight, then recover the stance before the montage blends to idle.
+            const ESwordPoseJoint Lead = ClipIndex == Return ? RightFoot : LeftFoot;
+            const ESwordPoseJoint Support = Lead == LeftFoot ? RightFoot : LeftFoot;
+            const FSwordPoseSample& Stance = Paths[Open][0];
+            double SupportDrift = 0.;
+            bool bLifted = false;
+            bool bStepped = false;
+            for (const FSwordPoseSample& Sample : Samples)
+            {
+                SupportDrift = FMath::Max(SupportDrift, FVector::Dist(Sample.Position(Support), Stance.Position(Support)));
+                const FVector Step = Sample.Position(Lead) - Stance.Position(Lead);
+                bLifted |= Step.Z > 5.;
+                bStepped |= bLifted && FMath::Abs(Step.Z) < 1. && Step.Y > 12.
+                    && Sample.Position(Pelvis).Y > Stance.Position(Pelvis).Y + 6.;
+            }
+            const FString Plant = FString::Printf(TEXT("%s keeps the support foot planted (drift %.2f cm)"), *Name, SupportDrift);
+            AddInfo(Plant);
+            TestTrue(Plant, SupportDrift < .5);
+            TestTrue(Name + TEXT(" steps forward and transfers weight onto the landing foot"), bStepped);
+            TestTrue(Name + TEXT(" recovers the stepping foot before idle"),
+                Samples.Last().Position(Lead).Equals(Stance.Position(Lead), 1.));
+        }
+        else
+        {
+            TestTrue(FString::Printf(TEXT("%s keeps the feet planted (drift %.2f cm)"), *Name, MaxFootDrift),
+                MaxFootDrift < 7.);
+        }
         TestTrue(FString::Printf(TEXT("%s rotates through the torso (%.2f radians)"), *Name, MaxTorsoTurn), MaxTorsoTurn > .12);
     }
 
@@ -165,9 +203,13 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
     const FVector DiagonalTravel = ActiveTravel(Diagonal);
     const FVector HeavyTravel = ActiveTravel(Heavy);
     const FVector OverheadTravel = ActiveTravel(Overhead);
-    TestTrue(TEXT("Opening swing crosses from right to left"), OpenTravel.X > 18.);
-    TestTrue(TEXT("Return swing crosses from left to right"), ReturnTravel.X < -18.);
-    TestTrue(TEXT("Diagonal swing cuts down from high right to low left"), DiagonalTravel.X > 12. && DiagonalTravel.Z < -12.);
+    TestTrue(TEXT("Opening swing crosses mostly horizontally from right to left"),
+        OpenTravel.X > 18. && OpenTravel.X > FMath::Abs(OpenTravel.Z));
+    TestTrue(TEXT("Opening finishes below the middle of the sweep"),
+        Paths[Open].Last().Position(Hand).Z < Paths[Open][StepsPerPhase + StepsPerPhase / 2].Position(Hand).Z - 3.);
+    TestTrue(TEXT("Return swing rises from low left to high right"), ReturnTravel.X < -18. && ReturnTravel.Z > 12.);
+    TestTrue(TEXT("Finisher drops straight down close to the centerline"),
+        DiagonalTravel.Z < -40. && FMath::Abs(DiagonalTravel.X) < 12.);
     TestTrue(TEXT("Heavy swing travels laterally more than vertically or forward"),
         FMath::Abs(HeavyTravel.X) > 18. && FMath::Abs(HeavyTravel.X) > FMath::Max(FMath::Abs(HeavyTravel.Z), FMath::Abs(HeavyTravel.Y)));
     TestTrue(TEXT("Overhead swing drops more than it travels laterally"), OverheadTravel.Z < -18.
