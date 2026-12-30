@@ -193,6 +193,83 @@ bool FFFSwordContactGeometryTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFSwordHeavyThrustContactTest, "FracturedFrontier.Combat.SwordContact.HeavyThrust",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFSwordHeavyThrustContactTest::RunTest(const FString& Parameters)
+{
+    FFFSwordDuel Duel;
+    if (!Duel.Initialize(*this)) { return false; }
+    const double Reach = Duel.Player->GetReach();
+    const double MaximumContact = Reach + Duel.CapsuleRadius(Duel.Enemy) + TestBladeRadius;
+    Duel.Reset(FVector(340., 0., 0.));
+    TestTrue(TEXT("Player heavy starts as a committed thrust"), Duel.Player->TryAttack(true)
+        && Duel.Player->IsThrustAttack() && !Duel.Player->IsOverheadAttack());
+    TestEqual(TEXT("Heavy stamina cost is unchanged"), Duel.Player->GetStamina(), 62.f);
+    Duel.Advance(Duel.Player, .459f);
+    TestTrue(TEXT("Heavy is still winding up before 460 ms"), Duel.Player->GetPhase() == EFFCombatPhase::Windup);
+    Duel.Advance(Duel.Player, .0011f);
+    TestTrue(TEXT("Heavy enters its original active window"), Duel.Player->GetPhase() == EFFCombatPhase::Active);
+    FVector StartBase, StartTip;
+    Duel.Player->GetBladeEndpoints(StartBase, StartTip);
+    TestTrue(TEXT("Thrust begins retracted and in front of the body"), StartTip.X < 80. && StartBase.X >= 11.9);
+    // A change in actor facing after commitment cannot redirect the blade.
+    Duel.Player->GetOwner()->SetActorRotation(FRotator(0., 90., 0.));
+    FVector LastTip = StartTip;
+    for (int32 Index = 0; Index < 10; ++Index)
+    {
+        Duel.Advance(Duel.Player, .02f);
+        FVector Base, Tip;
+        Duel.Player->GetBladeEndpoints(Base, Tip);
+        TestTrue(TEXT("Point advances monotonically along a narrow fixed line"), Tip.X >= LastTip.X - .01
+            && Tip.X <= Reach + .01 && FMath::Abs(Tip.Y) <= 12.1 && Base.X >= 11.9 && Base.X < Tip.X);
+        TestTrue(TEXT("Blade stays at chest height"), FMath::IsNearlyEqual(Tip.Z, TestChestOffset.Z, .01));
+        LastTip = Tip;
+    }
+    TestTrue(TEXT("Thrust preserves maximum reach and finishes centered"), LastTip.Equals(FVector(Reach, 0., 12.), .01));
+    TestTrue(TEXT("Heavy enters recovery after 200 ms active"), Duel.Player->GetPhase() == EFFCombatPhase::Recovery);
+    Duel.Advance(Duel.Player, .479f);
+    TestTrue(TEXT("Original heavy recovery is still committed"), Duel.Player->GetPhase() == EFFCombatPhase::Recovery);
+    Duel.Advance(Duel.Player, .001f);
+    TestTrue(TEXT("Original heavy recovery completes"), Duel.Player->IsIdle());
+    Duel.Player->GetOwner()->SetActorRotation(FRotator::ZeroRotator);
+
+    // A hitch crossing the entire active window must still find the target once.
+    for (const FVector Target : {DuelLocation, FVector(MaximumContact - 2., 0., 0.)})
+    {
+        Duel.Reset(Target);
+        TestTrue(TEXT("Heavy starts against a forward target"), Duel.Player->TryAttack(true));
+        Duel.Advance(Duel.Player, .46f);
+        TestTrue(TEXT("Windup cannot hit"), Duel.EnemyContacts.IsEmpty());
+        Duel.Advance(Duel.Player, .75f);
+        TestEqual(TEXT("Heavy retains its 44 damage"), Duel.Enemy->GetHealth(), 56.f);
+        if (TestEqual(TEXT("Only one thrust contact per target"), Duel.EnemyContacts.Num(), 1))
+        {
+            const auto& Contact = Duel.EnemyContacts[0].Contact;
+            TestTrue(TEXT("Contact records the actual narrow blade sample"), Contact.Tip.X <= Reach + .01
+                && FMath::Abs(Contact.Tip.Y) <= 12.1 && Contact.Base.X >= 11.9
+                && FMath::PointDistToSegment(Target + TestChestOffset, Contact.Base, Contact.Tip)
+                    <= Duel.CapsuleRadius(Duel.Enemy) + TestBladeRadius + .1);
+        }
+    }
+    for (const FVector Target : {FVector(100., 100., 0.), FVector(100., -100., 0.),
+        FVector(MaximumContact + 1., 0., 0.), FVector(-100., 0., 0.)})
+    {
+        Duel.Reset(Target);
+        TestTrue(TEXT("Heavy starts even with a target outside its line"), Duel.Player->TryAttack(true));
+        Duel.Advance(Duel.Player, 1.2f);
+        TestTrue(TEXT("Side, rear and out-of-range targets are not struck"), Duel.Results.IsEmpty()
+            && Duel.EnemyContacts.IsEmpty() && Duel.Enemy->GetHealth() == 100.f);
+    }
+    Duel.Reset();
+    TestTrue(TEXT("Enemy heavy remains a radial swing"), Duel.Enemy->TryAttack(true) && !Duel.Enemy->IsThrustAttack());
+    FVector EnemyBase, EnemyTip;
+    Duel.Enemy->GetBladeEndpoints(EnemyBase, EnemyTip);
+    TestTrue(TEXT("Enemy heavy retains its original radial span"), FMath::IsNearlyEqual(
+        FVector::Distance(EnemyBase, EnemyTip), Duel.Enemy->GetReach() - TestHiltDistance, .01));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFSwordContactOutcomesTest, "FracturedFrontier.Combat.SwordContact.Outcomes",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -356,7 +433,7 @@ bool FFFSwordPresentationTest::RunTest(const FString& Parameters)
     CheckClip(TEXT("Player uses the coordinated linked return"), Visual->LinkedReturnStrike.Get(), TEXT("AS_FFSwordLinkedReturn_CoordinatedTest"));
     CheckClip(TEXT("Player uses the edge-ready delayed third"), Visual->DiagonalStrike.Get(), TEXT("AS_FFSwordDiagonal_EdgeReadyTest"));
     CheckClip(TEXT("Player uses the edge-ready linked third"), Visual->LinkedDiagonalStrike.Get(), TEXT("AS_FFSwordLinkedDiagonal_EdgeReadyTest"));
-    CheckClip(TEXT("Player heavy cut remains unchanged"), Visual->HeavyStrike.Get(), TEXT("AS_FFSwordHeavy"));
+    CheckClip(TEXT("Player uses the knee-aligned heavy thrust"), Visual->HeavyStrike.Get(), TEXT("AS_FFSwordHeavy_ThrustV5"));
     CheckClip(TEXT("Player overhead cut remains unchanged"), Visual->OverheadStrike.Get(), TEXT("AS_FFSwordOverhead"));
     TestTrue(TEXT("Player has the matching locomotion carry"), Visual->CarryPose != nullptr);
 
@@ -370,6 +447,8 @@ bool FFFSwordPresentationTest::RunTest(const FString& Parameters)
     CheckClip(TEXT("Enemy linked return remains unchanged"), EnemyVisual->LinkedReturnStrike.Get(), TEXT("AS_FFSwordLinkedReturn"));
     CheckClip(TEXT("Enemy delayed third remains unchanged"), EnemyVisual->DiagonalStrike.Get(), TEXT("AS_FFSwordDiagonal"));
     CheckClip(TEXT("Enemy linked third remains unchanged"), EnemyVisual->LinkedDiagonalStrike.Get(), TEXT("AS_FFSwordLinkedDiagonal"));
+    CheckClip(TEXT("Enemy heavy sweep remains unchanged"), EnemyVisual->HeavyStrike.Get(), TEXT("AS_FFSwordHeavy"));
+    CheckClip(TEXT("Enemy overhead remains unchanged"), EnemyVisual->OverheadStrike.Get(), TEXT("AS_FFSwordOverhead"));
     TestTrue(TEXT("Enemy does not receive the player carry"), EnemyVisual->CarryPose == nullptr);
 
     UStaticMeshComponent* Point = Visual->SwordPoint;

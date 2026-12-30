@@ -84,6 +84,8 @@ UFFDuelPresentation::UFFDuelPresentation()
         "/Game/FracturedFrontier/Combat/AS_FFSwordLinkedDiagonal.AS_FFSwordLinkedDiagonal"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Heavy(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordHeavy.AS_FFSwordHeavy"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerHeavy(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordHeavy_ThrustV5.AS_FFSwordHeavy_ThrustV5"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Overhead(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordOverhead.AS_FFSwordOverhead"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Stagger(TEXT(
@@ -105,6 +107,7 @@ UFFDuelPresentation::UFFDuelPresentation()
     LinkedReturnStrike = LinkedReturn.Object;
     LinkedDiagonalStrike = LinkedDiagonal.Object;
     HeavyStrike = Heavy.Object;
+    PlayerHeavyStrike = PlayerHeavy.Object;
     OverheadStrike = Overhead.Object;
     StaggerPose = Stagger.Object;
 }
@@ -124,6 +127,12 @@ void UFFDuelPresentation::Initialize(UFFCombatComponent* InCombat, bool bInEnemy
     MeshProfile = Mesh->GetCollisionProfileName();
     Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
     bEnemy = bInEnemy;
+    if (!bEnemy)
+    {
+        // Never show the old sweeping heavy against the new thrust geometry.
+        ensureMsgf(PlayerHeavyStrike, TEXT("Approved player heavy thrust animation is missing"));
+        HeavyStrike = PlayerHeavyStrike;
+    }
     // The approved light-sword clips form one coherent set for the player only.
     // Never mix a revised seam with a shared clip if an asset is unavailable.
     if (!bEnemy && PlayerOpeningStrike && PlayerReturnStrike && PlayerLinkedReturnStrike
@@ -543,13 +552,21 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         Combat->GetBladeEndpoints(Base, Tip);
         const FVector ToTip = Tip - Palm;
         float Weight = 1.f;
+        const bool bThrust = Combat->IsThrustAttack();
+        // The fixed review sword extends past the existing reach cap at full
+        // extension. Ease the display shaft to the exposed combat length on
+        // the draw, and restore its carry length during the retreat, instead
+        // of snapping lengths between phases.
+        constexpr double ThrustDisplayLength = 80.;
         if (Phase == EFFCombatPhase::Windup)
         {
-            Weight = FMath::SmoothStep(.86f, 1.f, Progress);
+            Weight = FMath::SmoothStep(bThrust ? .66f : .86f, 1.f, Progress);
+            if (bThrust) { Length = FMath::Lerp(Length, ThrustDisplayLength, FMath::SmoothStep(.12f, .8f, Progress)); }
         }
         else if (Phase == EFFCombatPhase::Recovery)
         {
             Weight = 1.f - FMath::SmoothStep(0.f, .12f, Progress);
+            if (bThrust) { Length = FMath::Lerp(ThrustDisplayLength, Length, FMath::SmoothStep(.12f, .90f, Progress)); }
         }
         Direction = FMath::Lerp(Direction, ToTip.GetSafeNormal(), Weight);
         Length = FMath::Lerp(Length, ToTip.Size(), Weight);
@@ -599,7 +616,7 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     const FVector Crossguard = FMath::Lerp(FVector::CrossProduct(FVector::UpVector, Direction),
         Facing.GetRightVector(), OverheadWeight);
     FQuat Aim = FQuat(Direction, .68) * FRotationMatrix::MakeFromXY(Direction, Crossguard).ToQuat();
-    if (bUseGrip && !Combat->IsHeavyAttack())
+    if (bUseGrip && (!Combat->IsHeavyAttack() || Combat->IsThrustAttack()))
     {
         // The thumb side of the grip sets the edge, even as the blade passes
         // vertical. Carry that roll through the correction to the combat tip.

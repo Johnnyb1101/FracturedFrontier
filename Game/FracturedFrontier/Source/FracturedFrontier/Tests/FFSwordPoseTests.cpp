@@ -930,4 +930,144 @@ bool FFFSwordEdgeReadyDownstrokeTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFSwordHeavyThrustPoseTest, "FracturedFrontier.Combat.SwordMotion.HeavyThrust",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFSwordHeavyThrustPoseTest::RunTest(const FString& Parameters)
+{
+    auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple"));
+    auto* Clip = LoadObject<UAnimSequence>(nullptr,
+        TEXT("/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordHeavy_ThrustV5.AS_FFSwordHeavy_ThrustV5"));
+    auto* Carry = LoadObject<UAnimSequence>(nullptr,
+        TEXT("/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordOpen_WristTest.AS_FFSwordOpen_WristTest"));
+    if (!TestNotNull(TEXT("Quinn"), Mesh) || !TestNotNull(TEXT("Approved heavy thrust"), Clip)
+        || !TestNotNull(TEXT("Approved carry"), Carry)) { return false; }
+    TestEqual(TEXT("Heavy still uses three normalized display seconds"), Clip->GetPlayLength(), Carry->GetPlayLength());
+    const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
+    TArray<FBoneIndexType> Required;
+    for (int32 Index = 0; Index < Skeleton.GetNum(); ++Index) { Required.Add(static_cast<FBoneIndexType>(Index)); }
+    const FBoneContainer Bones(Required, UE::Anim::FCurveFilterSettings(), *Mesh);
+    TArray<FCompactPoseBoneIndex> Indices;
+    for (const TCHAR* Name : JointNames)
+    {
+        const int32 Index = Skeleton.FindBoneIndex(FName(Name));
+        if (!TestTrue(Name, Index != INDEX_NONE)) { return false; }
+        Indices.Add(Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Index)));
+    }
+    for (const TCHAR* Name : { TEXT("thigh_l"), TEXT("calf_l"), TEXT("ball_l") })
+    {
+        const int32 Index = Skeleton.FindBoneIndex(FName(Name));
+        if (!TestTrue(Name, Index != INDEX_NONE)) { return false; }
+        Indices.Add(Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Index)));
+    }
+    struct FThrustSample : FSwordPoseSample
+    {
+        FVector LeadHip, LeadKnee, LeadBall;
+    };
+    auto Read = [&](const UAnimSequence& Sequence, const double Time)
+    {
+        FMemMark Mark(FMemStack::Get());
+        FCompactPose Pose;
+        Pose.SetBoneContainer(&Bones);
+        FBlendedCurve Curves;
+        Curves.InitFrom(Bones);
+        UE::Anim::FStackAttributeContainer Attributes;
+        FAnimationPoseData Data(Pose, Curves, Attributes);
+        Sequence.GetAnimationPose(Data, FAnimExtractContext(Time));
+        FCSPose<FCompactPose> Body;
+        Body.InitPose(Pose);
+        FThrustSample Sample;
+        for (int32 Index = 0; Index < JointCount; ++Index)
+        {
+            Sample.Joints[Index] = Body.GetComponentSpaceTransform(Indices[Index]);
+        }
+        Sample.LeadHip = Body.GetComponentSpaceTransform(Indices[JointCount]).GetLocation();
+        Sample.LeadKnee = Body.GetComponentSpaceTransform(Indices[JointCount + 1]).GetLocation();
+        Sample.LeadBall = Body.GetComponentSpaceTransform(Indices[JointCount + 2]).GetLocation();
+        return Sample;
+    };
+    const auto Neutral = Read(*Carry, 0.);
+    const auto Planted = Read(*Clip, 39. / 30.);
+    const FVector Grip(-.8, 0., .6), Palm(0., 1., 0.), HandAxis(-1., 0., 0.);
+    const FVector ForwardThrust = FVector(.14, .99, .015).GetSafeNormal();
+    const FVector ShoeForward = FVector::VectorPlaneProject(Neutral.LeadBall - Neutral.Position(LeftFoot), FVector::UpVector).GetSafeNormal();
+    TArray<FVector> TipPath;
+    double MaxSupportDrift = 0., MaxExtension = 0., MaxWristBend = 0., MinAlignment = 1., MaxRoll = 0.;
+    double MinKneeAgreement = 1., MaxKneeTurn = 0., MaxKneeTravel = 0., MinKneeFlexion = 180.;
+    FVector PreviousPole = FVector::ZeroVector, PreviousKnee = FVector::ZeroVector;
+    FQuat PreviousHand = FQuat::Identity;
+    for (int32 Frame = 0; Frame <= 90; ++Frame)
+    {
+        const auto Sample = Read(*Clip, Frame / 30.);
+        TestTrue(TEXT("Heavy thrust has no root motion"), Sample.Position(Root).Equals(Neutral.Position(Root), .01));
+        if (Frame == 0 || Frame == 90)
+        {
+            for (int32 Joint = 0; Joint < JointCount; ++Joint)
+            {
+                TestTrue(TEXT("Heavy enters and leaves the approved carry"), Sample.Joints[Joint].Equals(Neutral.Joints[Joint], .01));
+            }
+        }
+        if (Frame >= 39 && Frame <= 72)
+        {
+            MaxSupportDrift = FMath::Max(MaxSupportDrift, FVector::Dist(Sample.Position(LeftFoot), Planted.Position(LeftFoot)));
+        }
+        // Keep the bending plane aligned to the lead shoe, even when the
+        // turning pelvis brings the hip/ankle line near a straight leg.
+        const FVector LegAxis = (Sample.Position(LeftFoot) - Sample.LeadHip).GetSafeNormal();
+        const FVector KneePole = FVector::VectorPlaneProject(Sample.LeadKnee - Sample.LeadHip, LegAxis).GetSafeNormal();
+        const FVector DesiredPole = FVector::VectorPlaneProject(ShoeForward, LegAxis).GetSafeNormal();
+        MinKneeAgreement = FMath::Min(MinKneeAgreement, FVector::DotProduct(KneePole, DesiredPole));
+        const FVector Thigh = (Sample.LeadKnee - Sample.LeadHip).GetSafeNormal();
+        const FVector Shin = (Sample.Position(LeftFoot) - Sample.LeadKnee).GetSafeNormal();
+        MinKneeFlexion = FMath::Min(MinKneeFlexion, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+            FVector::DotProduct(Thigh, Shin), -1., 1.))));
+        if (Frame > 0)
+        {
+            MaxKneeTurn = FMath::Max(MaxKneeTurn, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+                FVector::DotProduct(PreviousPole, KneePole), -1., 1.))));
+            MaxKneeTravel = FMath::Max(MaxKneeTravel, FVector::Dist(PreviousKnee, Sample.LeadKnee));
+        }
+        PreviousPole = KneePole;
+        PreviousKnee = Sample.LeadKnee;
+        const FQuat Rotation = Sample.Rotation(Hand);
+        const FVector Forearm = (Sample.Position(Hand) - Sample.Position(Elbow)).GetSafeNormal();
+        MaxWristBend = FMath::Max(MaxWristBend, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+            FVector::DotProduct(Forearm, Rotation.RotateVector(HandAxis)), -1., 1.))));
+        if (Frame >= 30 && Frame <= 60)
+        {
+            const FVector Axis = Rotation.RotateVector(Grip);
+            TipPath.Add(Sample.Position(Hand) + 125. * Axis);
+            MinAlignment = FMath::Min(MinAlignment, FVector::DotProduct(Axis, ForwardThrust));
+            MaxExtension = FMath::Max(MaxExtension, Sample.ArmExtension());
+            if (Frame > 30)
+            {
+                const FQuat Transport = FQuat::FindBetweenNormals(PreviousHand.RotateVector(Grip), Axis) * PreviousHand;
+                MaxRoll = FMath::Max(MaxRoll, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(
+                    FVector::DotProduct(Transport.RotateVector(Palm), Rotation.RotateVector(Palm)), -1., 1.))));
+            }
+        }
+        PreviousHand = Rotation;
+    }
+    double MaxLateralTravel = 0.;
+    for (const FVector& Tip : TipPath)
+    {
+        MaxLateralTravel = FMath::Max(MaxLateralTravel, FVector::VectorPlaneProject(Tip - TipPath[0], ForwardThrust).Size());
+    }
+    const double Advance = FVector::DotProduct(TipPath.Last() - TipPath[0], ForwardThrust);
+    const double Step = Planted.Position(LeftFoot).Y - Neutral.Position(LeftFoot).Y;
+    AddInfo(FString::Printf(TEXT("V5 thrust: %.2f cm advance, %.2f cm lateral, %.3f extension, %.2f cm lead step, %.2f deg maximum wrist bend"),
+        Advance, MaxLateralTravel, MaxExtension, Step, MaxWristBend));
+    AddInfo(FString::Printf(TEXT("Lead knee: %.5f toe-plane agreement, %.2f degrees/key turn, %.2f cm/key travel, %.2f degrees minimum flexion"),
+        MinKneeAgreement, MaxKneeTurn, MaxKneeTravel, MinKneeFlexion));
+    TestTrue(TEXT("Full arm extension without locking the elbow"), MaxExtension > .90 && MaxExtension < .98);
+    TestTrue(TEXT("The committed thrust stays straight and wrist roll is prepared before contact"),
+        Advance > 80. && MaxLateralTravel < 2. && MinAlignment > .999 && MaxRoll < .3);
+    TestTrue(TEXT("The longer step plants and stays fixed through the thrust"), Step > 34. && Step < 38. && MaxSupportDrift < .05);
+    TestTrue(TEXT("Lead knee tracks the toes throughout the thrust without flipping or locking"),
+        MinKneeAgreement > .995 && MaxKneeTurn < 5. && MaxKneeTravel < 4. && MinKneeFlexion > 10.);
+    TestTrue(TEXT("Wrist remains anatomically bent"), MaxWristBend < 55.);
+    return true;
+}
+
 #endif

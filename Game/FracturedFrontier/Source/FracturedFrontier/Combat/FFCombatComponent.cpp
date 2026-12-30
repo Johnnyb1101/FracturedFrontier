@@ -43,7 +43,22 @@ namespace
     constexpr float BladeRadius = 10.f;
     constexpr float HalfArc = 60.f;
     constexpr float HiltDistance = 40.f;
+    // The player heavy follows the approved forward thrust. Keep the reach cap
+    // and move the point into it, rather than rotating a full-length radial sweep.
+    constexpr float ThrustAdvance = 84.f;
+    constexpr float ThrustSideOffset = 12.f;
+    constexpr float ThrustBladeSpan = 80.f;
     const FVector ChestOffset(0, 0, 12);
+
+    float ThrustTravel(float Alpha)
+    {
+        // Approximate the authored lunge's progressive acceleration and braking
+        // in the active third, not the animation's display-time seconds.
+        constexpr float Mid = 16.f / 30.f;
+        return Alpha < Mid
+            ? FMath::CubicInterp(0.f, .267f, .64f, .8f, Alpha / Mid)
+            : FMath::CubicInterp(.64f, .7f, 1.f, 0.f, (Alpha - Mid) / (1.f - Mid));
+    }
 
     bool InDodgeWindow(float Age)
     {
@@ -95,6 +110,19 @@ void UFFCombatComponent::ResumeAfterFracture()
 
 void UFFCombatComponent::BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const
 {
+    if (IsThrustAttack())
+    {
+        const float Travel = ThrustTravel(Alpha);
+        const FVector Right = FVector::CrossProduct(FVector::UpVector, SwingForward);
+        const float Forward = GetReach() - ThrustAdvance * (1.f - Travel);
+        Tip = Origin + SwingForward * Forward + Right * (ThrustSideOffset * (1.f - Travel));
+        const FVector Direction = (SwingForward * ThrustAdvance - Right * ThrustSideOffset).GetSafeNormal();
+        // Only the exposed blade ahead of the body is dangerous, not the draw
+        // behind the capsule. The hilt advances with the point during the lunge.
+        const double Span = FMath::Min<double>(ThrustBladeSpan, (Forward - 12.f) / FVector::DotProduct(Direction, SwingForward));
+        Base = Tip - Direction * Span;
+        return;
+    }
     FVector Axis = FVector::UpVector;
     float Angle = FMath::Lerp(HalfArc, -HalfArc, Alpha);
     if (IsOverheadAttack())
@@ -546,10 +574,12 @@ void UFFCombatComponent::GetBladeEndpoints(FVector& Base, FVector& Tip) const
 void UFFCombatComponent::SweepBlade(float From, float To, const FVector& StartOrigin, const FVector& EndOrigin,
     float StartOffset, float Seconds)
 {
-    // Adjacent radial sphere sweeps overlap at the tip. Never sweep a teleport across the map.
+    // Adjacent blade sphere sweeps overlap at the tip. Never sweep a teleport across the map.
     const double Motion = FVector::Distance(StartOrigin, EndOrigin);
     const FVector Start = Motion > GetReach() ? EndOrigin : StartOrigin;
-    const double Arc = FMath::DegreesToRadians(2.f * HalfArc * (To - From)) * GetReach();
+    const double Arc = IsThrustAttack()
+        ? FVector2D(ThrustAdvance, ThrustSideOffset).Size() * FMath::Abs(ThrustTravel(To) - ThrustTravel(From))
+        : FMath::DegreesToRadians(2.f * HalfArc * (To - From)) * GetReach();
     const int32 Steps = FMath::Max(1, FMath::CeilToInt32((Arc + FVector::Distance(Start, EndOrigin)) / (1.5 * BladeRadius)));
     const FCollisionQueryParams Query(SCENE_QUERY_STAT(FFSword), false, GetOwner());
     const FCollisionObjectQueryParams Pawns(ECC_Pawn);
