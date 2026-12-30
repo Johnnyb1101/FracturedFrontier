@@ -1,6 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS && UE_BUILD_DEVELOPMENT
 
 #include "Combat/FFCombatComponent.h"
+#include "Combat/FFDuelPresentation.h"
+#include "Components/SceneComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -41,6 +44,11 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         float JourneyStamina = 0.f;
         float BossHealth = 0.f;
         float PausedStamina = 0.f;
+        double ShieldSampleTime = 0.;
+        FVector CarryWrist, CarryElbow, GuardWrist, GuardElbow;
+        FVector GuardSwordHand;
+        FVector CarryLeftFoot, CarryRightFoot, CarryActor;
+        FQuat CarrySpine;
         bool bFailed = false;
     };
     const auto Run = MakeShared<FRun>();
@@ -153,6 +161,7 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         if (!Session.bPracticeMenu) { return false; }
         TestFalse(TEXT("Opening the menu starts no fight"), Session.Mine->IsFighting());
         TestEqual(TEXT("The practice menu defaults to iron"), Session.PracticeQuality, 1);
+        TestTrue(TEXT("The practice menu defaults to the buckler"), Session.bPracticeBuckler);
         Run->JourneyPosition = Session.Player->GetActorLocation();
         Run->JourneyClock = Session.Camp->Home.ClockSeconds;
         return true;
@@ -172,8 +181,129 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         if (Session.bPracticeMenu || !Session.bPracticing || !Session.Mine->IsBoss()) { return false; }
         TestEqual(TEXT("The practice boss skips the intro"), Session.BossScene, uint8(0));
         TestEqual(TEXT("The practice fighter has an iron sword"), Session.Mine->GetCombatInventory().GetQuality(), 1);
+        const auto* Presentation = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        TestTrue(TEXT("The practice fighter spawns with a buckler"), Presentation && Presentation->HasPlayerBuckler());
+        const auto Parts = Session.Player->GetComponentsByTag(USceneComponent::StaticClass(), TEXT("FFPracticeBuckler"));
+        if (TestEqual(TEXT("Only one buckler is created"), Parts.Num(), 1))
+        {
+            const auto* Shield = CastChecked<USceneComponent>(Parts[0]);
+            TestTrue(TEXT("Buckler follows the left hand"), Shield->GetAttachParent() == Session.Player->GetMesh()
+                && Shield->GetAttachSocketName() == FName(TEXT("hand_l")));
+        }
         Run->FirstBoss = Session.Mine->BossActor();
         Run->BossHealth = Session.Mine->EnemyHealth();
+        auto* Mesh = Session.Player->GetMesh();
+        Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+        Mesh->bEnableUpdateRateOptimizations = false;
+        Run->ShieldSampleTime = Session.GetWorld()->GetTimeSeconds();
+        return true;
+    });
+    const auto Bone = [](AFFRegionSession& Session, const TCHAR* Name)
+    {
+        return Session.Player->GetMesh()->GetSocketTransform(FName(Name), RTS_Component).GetLocation();
+    };
+    Wait(TEXT("sample the live carry"), [Run, Bone](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        if (!Combat.IsIdle() || Session.GetWorld()->GetTimeSeconds() - Run->ShieldSampleTime < .20) { return false; }
+        Run->CarryWrist = Bone(Session, TEXT("hand_l"));
+        Run->CarryElbow = Bone(Session, TEXT("lowerarm_l"));
+        Run->CarryLeftFoot = Bone(Session, TEXT("foot_l"));
+        Run->CarryRightFoot = Bone(Session, TEXT("foot_r"));
+        Run->CarryActor = Session.Player->GetActorLocation();
+        Run->CarrySpine = Session.Player->GetMesh()->GetSocketTransform(TEXT("spine_03"), RTS_Component).GetRotation();
+        Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::RightMouseButton, IE_Pressed, 1.f));
+        Run->ShieldSampleTime = Session.GetWorld()->GetTimeSeconds();
+        return true;
+    });
+    Wait(TEXT("sample the live raised buckler"), [this, Run, Bone](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        if (!Combat.IsGuarding() || Session.GetWorld()->GetTimeSeconds() - Run->ShieldSampleTime < .20) { return false; }
+        Run->GuardWrist = Bone(Session, TEXT("hand_l"));
+        Run->GuardElbow = Bone(Session, TEXT("lowerarm_l"));
+        Run->GuardSwordHand = Bone(Session, TEXT("hand_r"));
+        const FVector LeftFoot = Bone(Session, TEXT("foot_l")), RightFoot = Bone(Session, TEXT("foot_r"));
+        const FQuat Spine = Session.Player->GetMesh()->GetSocketTransform(TEXT("spine_03"), RTS_Component).GetRotation();
+        const FVector Lean = (Spine * Run->CarrySpine.Inverse()).RotateVector(FVector::UpVector);
+        AddInfo(FString::Printf(TEXT("Live brace left shoe drift %.2f cm, right shoe offset %s, forward lean %.2f deg, capsule drift %.2f cm"),
+            FVector::Distance(LeftFoot, Run->CarryLeftFoot), *(RightFoot - Run->CarryRightFoot).ToString(),
+            FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Lean.Y, -1., 1.))),
+            FVector::Distance(Session.Player->GetActorLocation(), Run->CarryActor)));
+        TestTrue(TEXT("Actual guard leans forward"), Lean.Y > .12 && Lean.Z > .95);
+        TestTrue(TEXT("Actual left foot stays planted"), FVector::Distance(LeftFoot, Run->CarryLeftFoot) < 2.);
+        TestTrue(TEXT("Actual right foot steps back and lands"), Run->CarryRightFoot.Y - RightFoot.Y > 15.
+            && FMath::Abs(RightFoot.Z - Run->CarryRightFoot.Z) < 2.);
+        TestTrue(TEXT("Brace does not move the collision capsule"), FVector::Distance(
+            Session.Player->GetActorLocation(), Run->CarryActor) < .5);
+        AddInfo(FString::Printf(TEXT("Live buckler carry wrist %s elbow %s, guard wrist %s elbow %s, motion %.2f / %.2f cm"),
+            *Run->CarryWrist.ToString(), *Run->CarryElbow.ToString(), *Run->GuardWrist.ToString(), *Run->GuardElbow.ToString(),
+            FVector::Distance(Run->CarryWrist, Run->GuardWrist), FVector::Distance(Run->CarryElbow, Run->GuardElbow)));
+        TestTrue(TEXT("Actual gameplay shield rises more than 40 cm from low carry to high guard"),
+            Run->GuardWrist.Z - Run->CarryWrist.Z > 40.);
+        TestTrue(TEXT("Actual gameplay guard moves the whole arm"),
+            FVector::Distance(Run->CarryWrist, Run->GuardWrist) > 45.
+            && FVector::Distance(Run->CarryElbow, Run->GuardElbow) > 12.);
+        const FVector Shoulder = Bone(Session, TEXT("upperarm_l"));
+        TestTrue(TEXT("Actual guard is raised across the chest rather than extended forward"),
+            Run->GuardWrist.Y - Shoulder.Y > 15. && Run->GuardWrist.Y - Shoulder.Y < 26.
+            && Shoulder.X - Run->GuardWrist.X > 13.
+            && Run->GuardElbow.X - Run->GuardWrist.X > 19.
+            && FMath::Abs(Run->GuardWrist.Y - Run->GuardElbow.Y) < 9.);
+        const auto Shields = Session.Player->GetComponentsByTag(USceneComponent::StaticClass(), TEXT("FFPracticeBuckler"));
+        if (TestEqual(TEXT("A single buckler is present for the orientation check"), Shields.Num(), 1))
+        {
+            const auto* Shield = CastChecked<USceneComponent>(Shields[0]);
+            const FVector Face = Session.Player->GetMesh()->GetComponentTransform().InverseTransformVectorNoScale(
+                Shield->GetUpVector());
+            AddInfo(FString::Printf(TEXT("Live guard forearm crossing %s, shield face %s"),
+                *(Run->GuardWrist - Run->GuardElbow).ToString(), *Face.ToString()));
+            TestTrue(TEXT("Actual shield face is upright towards the opponent"), Face.Y > .90 && FMath::Abs(Face.Z) < .30);
+        }
+        // Deliver an already-resolved visual contact. Native real-contact timing
+        // is tested separately; this check observes the evaluated skeletal mesh.
+        const FVector Origin = Session.Player->GetActorLocation();
+        Combat.OnSwordContact.Broadcast(EFFCombatResult::Blocked, {Origin + FVector(0., 0., 40.), Origin, Origin});
+        Run->ShieldSampleTime = Session.GetWorld()->GetTimeSeconds();
+        return true;
+    });
+    Wait(TEXT("sample the live block recoil"), [this, Run, Bone](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        const auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        if (!Visual || Visual->BucklerReactionAge < .075f) { return false; }
+        const FVector Wrist = Bone(Session, TEXT("hand_l")), Elbow = Bone(Session, TEXT("lowerarm_l"));
+        AddInfo(FString::Printf(TEXT("Live block wrist %s elbow %s, motion %.2f / %.2f cm, sword drift %.2f cm"),
+            *Wrist.ToString(), *Elbow.ToString(), FVector::Distance(Wrist, Run->GuardWrist),
+            FVector::Distance(Elbow, Run->GuardElbow), FVector::Distance(Bone(Session, TEXT("hand_r")), Run->GuardSwordHand)));
+        TestTrue(TEXT("Actual block recoils visibly without sweeping sideways"), Run->GuardWrist.Y - Wrist.Y > 7.
+            && FMath::Abs(Wrist.X - Run->GuardWrist.X) < 5.);
+        return true;
+    });
+    Wait(TEXT("settle and trigger a live parry response"), [Run, Bone](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        const auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        if (!Combat.IsGuarding() || !Visual || Visual->BucklerReactionAge < .26f) { return false; }
+        Run->GuardWrist = Bone(Session, TEXT("hand_l"));
+        Run->GuardElbow = Bone(Session, TEXT("lowerarm_l"));
+        Run->GuardSwordHand = Bone(Session, TEXT("hand_r"));
+        const FVector Origin = Session.Player->GetActorLocation();
+        Combat.OnSwordContact.Broadcast(EFFCombatResult::Parried, {Origin + FVector(0., 0., 40.), Origin, Origin});
+        Run->ShieldSampleTime = Session.GetWorld()->GetTimeSeconds();
+        return true;
+    });
+    Wait(TEXT("sample the live buckler deflection"), [this, Run, Bone](AFFRegionSession& Session, UFFCombatComponent& Combat)
+    {
+        const auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        if (!Visual || Visual->BucklerReactionAge < .13f) { return false; }
+        const FVector Wrist = Bone(Session, TEXT("hand_l")), Elbow = Bone(Session, TEXT("lowerarm_l"));
+        AddInfo(FString::Printf(TEXT("Live parry wrist %s elbow %s, motion %.2f / %.2f cm, sword drift %.2f cm"),
+            *Wrist.ToString(), *Elbow.ToString(), FVector::Distance(Wrist, Run->GuardWrist),
+            FVector::Distance(Elbow, Run->GuardElbow), FVector::Distance(Bone(Session, TEXT("hand_r")), Run->GuardSwordHand)));
+        TestTrue(TEXT("Actual gameplay parry sweeps 29 cm or more outward"),
+            Wrist.X - Run->GuardWrist.X > 29.);
+        TestTrue(TEXT("Actual gameplay parry moves the elbow as well"),
+            FVector::Distance(Elbow, Run->GuardElbow) > 14.);
+        TestTrue(TEXT("Sword stays prepared through the parry"), FVector::Distance(
+            Bone(Session, TEXT("hand_r")), Run->GuardSwordHand) < 2.);
+        Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::RightMouseButton, IE_Released, 0.f));
         return true;
     });
     Press(EKeys::M);
@@ -204,6 +334,22 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Restoring vitals keeps the menu open"), Session.bPracticeMenu);
         return true;
     });
+    Press(EKeys::Seven);
+    Wait(TEXT("remove the practice buckler"), [this](AFFRegionSession& Session, auto&)
+    {
+        if (!Session.bPracticeMenu || Session.bPracticeBuckler) { return false; }
+        const auto* Presentation = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        TestTrue(TEXT("Sword-only loadout hides the buckler"), Presentation && !Presentation->HasPlayerBuckler());
+        return true;
+    });
+    Press(EKeys::Seven);
+    Wait(TEXT("restore the practice buckler"), [this](AFFRegionSession& Session, auto&)
+    {
+        if (!Session.bPracticeMenu || !Session.bPracticeBuckler) { return false; }
+        const auto* Presentation = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        TestTrue(TEXT("Buckler can be re-equipped in the same round"), Presentation && Presentation->HasPlayerBuckler());
+        return true;
+    });
     Press(EKeys::M);
     Wait(TEXT("resume the same practice boss"), [this, Run](AFFRegionSession& Session, auto&)
     {
@@ -220,6 +366,8 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Restart supplies a fresh opponent"),
             !Run->FirstBoss.IsValid() || Session.Mine->BossActor() != Run->FirstBoss.Get());
         TestEqual(TEXT("The restarted opponent has full health"), Session.Mine->EnemyHealth(), Run->BossHealth);
+        const auto* Presentation = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        TestTrue(TEXT("Restart equips the selected buckler again"), Presentation && Presentation->HasPlayerBuckler());
         TestEqual(TEXT("Restart skips the intro"), Session.BossScene, uint8(0));
         return true;
     });
@@ -287,6 +435,8 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("return to the original journey"), [this, Run, SameProgress](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (Session.bPracticeMenu || Session.bPracticing) { return false; }
+        TestEqual(TEXT("No practice buckler leaks into the journey"),
+            Session.Player->GetComponentsByTag(USceneComponent::StaticClass(), TEXT("FFPracticeBuckler")).Num(), 0);
         TestTrue(TEXT("Leaving practice restores the trail position"),
             Session.Player->GetActorLocation().Equals(Run->JourneyPosition, 1.));
         TestTrue(TEXT("Leaving practice restores the view"),

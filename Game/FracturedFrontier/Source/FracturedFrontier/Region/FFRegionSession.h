@@ -115,6 +115,7 @@ private:
     bool bPracticing = false;
     bool bPracticeBoss = false;
     int32 PracticeQuality = 1;
+    bool bPracticeBuckler = true;
     FTransform JourneyPose;
     FRotator JourneyCamera;
     FString PracticeNote;

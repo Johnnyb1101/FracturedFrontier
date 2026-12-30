@@ -30,6 +30,7 @@ public:
     const FFFInventory& GetCombatInventory() const;
 #if UE_BUILD_DEVELOPMENT
     bool EquipPracticeSword(int32 Quality);
+    void EquipPracticeBuckler(bool bEquipped);
     void RefillPracticeVitals();
     void EndPractice();
 #endif
@@ -64,6 +65,7 @@ protected:
 private:
 #if UE_BUILD_DEVELOPMENT
     TOptional<FFFInventory> PracticeItems;
+    bool bPracticeBuckler = false;
 #endif
     FFFInventory& EditCombatInventory();
 #if WITH_DEV_AUTOMATION_TESTS

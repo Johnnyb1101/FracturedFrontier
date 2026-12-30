@@ -88,6 +88,7 @@ public:
     bool IsIdle() const { return Phase == EFFCombatPhase::Idle; }
     bool IsAttacking() const { return bSwordAction; }
     bool IsHeavyAttack() const { return bSwordAction && bHeavyAttack; }
+    bool IsThrustAttack() const { return IsHeavyAttack() && !IsEnemy(); }
     bool IsOverheadAttack() const { return (IsHeavyAttack() && IsBellbreaker()) || GetLightCut() == EFFLightCut::Descending; }
     EFFLightCut GetLightCut() const { return bSwordAction ? LightCut : EFFLightCut::None; }
     EFFLightCut GetContinuableLightCut() const;
@@ -99,7 +100,7 @@ public:
     float GetRollExitSpeed() const;
     bool IsInvulnerable() const;
     bool IsParrying() const;
-    /** The committed sweep, held at its first or last sample outside the active window. */
+    /** The committed blade path, held at its first or last sample outside the active window. */
     void GetBladeEndpoints(FVector& Base, FVector& Tip) const;
 
     /** Defender-only visual feedback. Misses, dodges and floor shocks have no blade contact. */

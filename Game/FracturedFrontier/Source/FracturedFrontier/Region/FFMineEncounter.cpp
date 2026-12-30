@@ -135,8 +135,16 @@ void UFFMineEncounter::RefillPracticeVitals()
     PlayerCombat->RefillPracticeVitals();
 }
 
+void UFFMineEncounter::EquipPracticeBuckler(bool bEquipped)
+{
+    if (!PracticeItems) { return; }
+    bPracticeBuckler = bEquipped;
+    if (IsValid(PlayerPresentation)) { PlayerPresentation->SetPlayerBuckler(bEquipped); }
+}
+
 void UFFMineEncounter::EndPractice()
 {
+    EquipPracticeBuckler(false);
     PracticeItems.Reset();
     PlayerCombat->SetDamageBonus(GetCombatInventory().GetDamageBonus());
     PlayerCombat->ResumeJourney();
@@ -214,6 +222,9 @@ bool UFFMineEncounter::StartFight(bool bNight, bool bBoss)
     PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
     PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
     PlayerPresentation->SetPlayerSwordQuality(Inventory.IsEquipped() ? Inventory.GetQuality() : 0);
+#if UE_BUILD_DEVELOPMENT
+    PlayerPresentation->SetPlayerBuckler(PracticeItems.IsSet() && bPracticeBuckler);
+#endif
 
     AttackCount = 0;
     NextAttack = AttackPause;

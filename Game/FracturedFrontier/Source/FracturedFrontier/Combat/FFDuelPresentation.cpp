@@ -19,6 +19,7 @@
 namespace
 {
     const FName RightHand(TEXT("hand_r"));
+    const FName LeftHand(TEXT("hand_l"));
     const FName MiddleFinger(TEXT("middle_01_r"));
     const FName DefaultSlot(TEXT("DefaultSlot"));
     const FName ColorParameter(TEXT("Color"));
@@ -64,6 +65,16 @@ UFFDuelPresentation::UFFDuelPresentation()
         TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Opening(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordOpen.AS_FFSwordOpen"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerOpening(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordOpen_WristTest.AS_FFSwordOpen_WristTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerReturn(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordReturn_CoordinatedTest.AS_FFSwordReturn_CoordinatedTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerLinkedReturn(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordLinkedReturn_CoordinatedTest.AS_FFSwordLinkedReturn_CoordinatedTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerDiagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordDiagonal_EdgeReadyTest.AS_FFSwordDiagonal_EdgeReadyTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerLinkedDiagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordLinkedDiagonal_EdgeReadyTest.AS_FFSwordLinkedDiagonal_EdgeReadyTest"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Return(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordReturn.AS_FFSwordReturn"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Diagonal(TEXT(
@@ -74,6 +85,8 @@ UFFDuelPresentation::UFFDuelPresentation()
         "/Game/FracturedFrontier/Combat/AS_FFSwordLinkedDiagonal.AS_FFSwordLinkedDiagonal"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Heavy(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordHeavy.AS_FFSwordHeavy"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerHeavy(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordHeavy_ThrustV5.AS_FFSwordHeavy_ThrustV5"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Overhead(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordOverhead.AS_FFSwordOverhead"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Stagger(TEXT(
@@ -85,11 +98,17 @@ UFFDuelPresentation::UFFDuelPresentation()
     CylinderShape = Cylinder.Object;
     ShapeMaterial = Material.Object;
     OpeningStrike = Opening.Object;
+    PlayerOpeningStrike = PlayerOpening.Object;
+    PlayerReturnStrike = PlayerReturn.Object;
+    PlayerLinkedReturnStrike = PlayerLinkedReturn.Object;
+    PlayerDiagonalStrike = PlayerDiagonal.Object;
+    PlayerLinkedDiagonalStrike = PlayerLinkedDiagonal.Object;
     ReturnStrike = Return.Object;
     DiagonalStrike = Diagonal.Object;
     LinkedReturnStrike = LinkedReturn.Object;
     LinkedDiagonalStrike = LinkedDiagonal.Object;
     HeavyStrike = Heavy.Object;
+    PlayerHeavyStrike = PlayerHeavy.Object;
     OverheadStrike = Overhead.Object;
     StaggerPose = Stagger.Object;
 }
@@ -109,6 +128,27 @@ void UFFDuelPresentation::Initialize(UFFCombatComponent* InCombat, bool bInEnemy
     MeshProfile = Mesh->GetCollisionProfileName();
     Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
     bEnemy = bInEnemy;
+    if (!bEnemy)
+    {
+        // Never show the old sweeping heavy against the new thrust geometry.
+        ensureMsgf(PlayerHeavyStrike, TEXT("Approved player heavy thrust animation is missing"));
+        HeavyStrike = PlayerHeavyStrike;
+    }
+    // The approved light-sword clips form one coherent set for the player only.
+    // Never mix a revised seam with a shared clip if an asset is unavailable.
+    if (!bEnemy && PlayerOpeningStrike && PlayerReturnStrike && PlayerLinkedReturnStrike
+        && PlayerDiagonalStrike && PlayerLinkedDiagonalStrike)
+    {
+        CarryPose = UFFGuardSequence::Create(this, PlayerOpeningStrike);
+        if (CarryPose)
+        {
+            OpeningStrike = PlayerOpeningStrike;
+            ReturnStrike = PlayerReturnStrike;
+            LinkedReturnStrike = PlayerLinkedReturnStrike;
+            DiagonalStrike = PlayerDiagonalStrike;
+            LinkedDiagonalStrike = PlayerLinkedDiagonalStrike;
+        }
+    }
     Accent = bEnemy ? FLinearColor(.95f, .09f, .025f) : FLinearColor(1.f, .59f, .17f);
     BuildSword();
     if (bEnemy)
@@ -220,6 +260,65 @@ void UFFDuelPresentation::BuildSword()
     }
     AddShape(*Sword, BoxShape, Hilt, FVector(-14., 0., 0.), FVector(4.8, 5.8, 5.8), FRotator(0., 0., 45.));
     AddShape(*Sword, RoundShape, SwordInlay, FVector(-16.3, 0., 0.), FVector(3.4, 4.3, 4.3));
+}
+
+bool UFFDuelPresentation::HasPlayerBuckler() const
+{
+    return IsValid(Buckler) && Buckler->IsVisible();
+}
+
+void UFFDuelPresentation::SetPlayerBuckler(bool bEquipped)
+{
+    if (bEnemy || !IsValid(CharacterMesh)) { return; }
+    if (bEquipped && !IsValid(Buckler)) { BuildBuckler(); }
+    if (IsValid(Buckler)) { Buckler->SetVisibility(bEquipped, true); }
+    if (!bEquipped) { BucklerRaise = 0.f; BucklerReactionAge = 1.f; }
+}
+
+void UFFDuelPresentation::BuildBuckler()
+{
+    const FName Middle(TEXT("middle_01_l")), Index(TEXT("index_01_l")), Pinky(TEXT("pinky_01_l"));
+    if (!CharacterMesh->DoesSocketExist(LeftHand) || !CharacterMesh->DoesSocketExist(Middle)
+        || !CharacterMesh->DoesSocketExist(Index) || !CharacterMesh->DoesSocketExist(Pinky)) { return; }
+
+    // Calibrate the center grip in hand space, not facing space. The whole
+    // buckler then follows the left hand through strikes, travel and rolls.
+    const FTransform Hand = CharacterMesh->GetSocketTransform(LeftHand);
+    const FVector Finger = Hand.InverseTransformPosition(CharacterMesh->GetSocketLocation(Middle));
+    const FVector Across = Hand.InverseTransformPosition(CharacterMesh->GetSocketLocation(Index))
+        - Hand.InverseTransformPosition(CharacterMesh->GetSocketLocation(Pinky));
+    const FVector Dorsal = FVector::CrossProduct(Finger, Across).GetSafeNormal();
+    if (Dorsal.IsNearlyZero()) { return; }
+
+    Buckler = NewObject<USceneComponent>(GetOwner());
+    Buckler->ComponentTags.Add(TEXT("FFPracticeBuckler"));
+    AddVisual(*Buckler, *CharacterMesh, LeftHand);
+    Buckler->SetRelativeLocation(Finger * .57);
+    Buckler->SetRelativeRotation(FRotationMatrix::MakeFromZX(Dorsal, Finger).Rotator());
+
+    // 31 cm iron center-grip shield: dished face, rolled edge, raised boss,
+    // rivets and a leather grip behind the boss. Presentation only.
+    UMaterialInterface* Iron = MakeColor(FLinearColor(.11f, .14f, .16f));
+    UMaterialInterface* Face = MakeColor(FLinearColor(.29f, .33f, .32f));
+    UMaterialInterface* Edge = MakeColor(FLinearColor(.51f, .55f, .53f));
+    UMaterialInterface* Brass = MakeColor(FLinearColor(.51f, .32f, .13f));
+    UMaterialInterface* Leather = MakeColor(FLinearColor(.055f, .032f, .022f));
+    AddShape(*Buckler, CylinderShape, Iron, FVector(0., 0., 7.), FVector(31., 31., 2.4));
+    AddShape(*Buckler, CylinderShape, Edge, FVector(0., 0., 8.2), FVector(31., 31., .9));
+    AddShape(*Buckler, RoundShape, Face, FVector(0., 0., 8.1), FVector(28.4, 28.4, 4.5));
+    AddShape(*Buckler, CylinderShape, Brass, FVector(0., 0., 10.4), FVector(13., 13., 1.2));
+    AddShape(*Buckler, RoundShape, Edge, FVector(0., 0., 12.1), FVector(10.2, 10.2, 8.5));
+    for (int32 Rivet = 0; Rivet < 8; ++Rivet)
+    {
+        const double Angle = Rivet * UE_PI / 4.;
+        AddShape(*Buckler, RoundShape, Brass, FVector(12.5 * FMath::Cos(Angle), 12.5 * FMath::Sin(Angle), 9.4),
+            FVector(1.5, 1.5, 1.1));
+    }
+    for (const double Side : {-1., 1.})
+    {
+        AddShape(*Buckler, BoxShape, Iron, FVector(0., Side * 6., 3.5), FVector(2., 2., 6.));
+    }
+    AddShape(*Buckler, CylinderShape, Leather, FVector::ZeroVector, FVector(2.8, 2.8, 13.), FRotator(0., 0., 90.));
 }
 
 void UFFDuelPresentation::BuildEnemyArmor()
@@ -361,6 +460,44 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
 
     UAnimSequenceBase* Pose = nullptr;
     float Sample = 0.f;
+    const bool bBuckler = HasPlayerBuckler();
+    if (!bBuckler || (Phase != EFFCombatPhase::Guard && Phase != EFFCombatPhase::Idle))
+    {
+        // Never replay an interrupted defense after an attack, roll or stagger.
+        BucklerReactionAge = 1.f;
+    }
+    else if (!bFreshImpact)
+    {
+        // A visual reaction must remain readable even after a long frame.
+        // This clock does not govern combat, and attacks still take priority.
+        BucklerReactionAge = FMath::Min(1.f, BucklerReactionAge + FMath::Min(DeltaTime, .045f));
+    }
+    const EFFBucklerReaction Reaction = bBuckler && BucklerReactionAge < ImpactDuration
+        ? ImpactResult == EFFCombatResult::Parried ? EFFBucklerReaction::Parry
+        : ImpactResult == EFFCombatResult::Blocked ? EFFBucklerReaction::Block : EFFBucklerReaction::None
+        : EFFBucklerReaction::None;
+    const auto* Fighter = Cast<ACharacter>(GetOwner());
+    const bool bGrounded = Fighter && Fighter->GetCharacterMovement()->IsMovingOnGround();
+    if (!bBuckler || (Phase != EFFCombatPhase::Guard && Phase != EFFCombatPhase::Idle))
+    {
+        BucklerRaise = 0.f;
+    }
+    auto SelectBuckler = [&](bool bRaised)
+    {
+        if (!BucklerGuardPose) { BucklerGuardPose = UFFGuardSequence::Create(this, OpeningStrike, true); }
+        if (BucklerGuardPose)
+        {
+            // Use one continuous off-hand pose source for carry, lift and
+            // release, so the arm travels rather than snapping between wrists.
+            BucklerRaise = FMath::FInterpConstantTo(BucklerRaise, bRaised ? 1.f : 0.f, DeltaTime,
+                bRaised ? 8.5f : 6.f);
+            const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
+            BucklerGuardPose->Advance(Velocity, DeltaTime, CurrentPose != BucklerGuardPose, Reaction,
+                BucklerReactionAge, BucklerRaise);
+        }
+        Pose = BucklerGuardPose;
+        Sample = 0.f;
+    };
     if (Combat->IsAttacking())
     {
         if (Combat->IsHeavyAttack())
@@ -394,12 +531,21 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         default: Sample = (2.f + Progress) / 3.f; break;
         }
     }
+    else if (bBuckler && (Phase == EFFCombatPhase::Guard
+        || (Phase == EFFCombatPhase::Idle && bGrounded
+            && (Reaction != EFFBucklerReaction::None || (BucklerGuardPose && CurrentPose == BucklerGuardPose)))))
+    {
+        // Use the approved ready-to-strike carry as the underlying pose.
+        // The off-hand reacts only to resolved contacts. A release can finish
+        // its brief visual recovery, but attacks and dodges take precedence.
+        SelectBuckler(Phase == EFFCombatPhase::Guard || Reaction != EFFBucklerReaction::None);
+    }
     else if (Phase == EFFCombatPhase::Idle && CurrentPose && GetOwner()->GetVelocity().SizeSquared2D() <= 1.)
     {
         const EFFLightCut Previous = Combat->GetContinuableLightCut();
         // The end and start keys share a trajectory. Continue through the seam
         // even if no second click arrives, then let the idle blend take over.
-        if (Previous == EFFLightCut::Opening && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike))
+        if (!CarryPose && Previous == EFFLightCut::Opening && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike))
         {
             Pose = ReturnStrike;
         }
@@ -429,6 +575,27 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     {
         Pose = StaggerPose;
         Sample = FMath::Lerp(.04f, .96f, Progress);
+    }
+
+    // The first cut settles into its neutral carry rather than pre-drawing a
+    // second attack. Hold the same grip during travel while animating the legs.
+    if (!Pose && Phase == EFFCombatPhase::Idle && CarryPose)
+    {
+        if (bGrounded)
+        {
+            if (bBuckler)
+            {
+                SelectBuckler(false);
+            }
+            else
+            {
+                const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
+                CarryPose->Advance(Velocity, DeltaTime, CurrentPose != CarryPose);
+                Pose = CarryPose;
+            }
+            Sample = 0.f;
+            SettleTime = 0.f;
+        }
     }
 
     if (!Combat->IsAttacking() && (Phase != EFFCombatPhase::Idle || !Pose)) { SettleTime = 0.f; }
@@ -478,10 +645,12 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         ? FMath::Lerp(Wrist, CharacterMesh->GetSocketLocation(MiddleFinger), .57) : Wrist;
     const FQuat Facing = GetOwner()->GetActorQuat();
     const double Sway = FMath::Sin(GetWorld()->GetTimeSeconds() * 3.4) * .035;
-    FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway)).GetSafeNormal();
+    FVector Direction = Facing.RotateVector(FVector(.65, CarryPose ? -.61 : .41, .41 + Sway)).GetSafeNormal();
     double Length = GuardOffset + BladeLength;
-    const bool bUseGrip = Combat->IsAttacking() || (Phase == EFFCombatPhase::Idle && CurrentPose
-        && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike));
+    const bool bBucklerGuard = HasPlayerBuckler() && BucklerGuardPose && CurrentPose == BucklerGuardPose
+        && (Phase == EFFCombatPhase::Guard || Phase == EFFCombatPhase::Idle);
+    const bool bUseGrip = Combat->IsAttacking() || bBucklerGuard || (Phase == EFFCombatPhase::Idle && CurrentPose
+        && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike || CurrentPose == CarryPose));
     const FQuat Hand = CharacterMesh->GetSocketQuaternion(RightHand);
     const FVector Grip = Hand.RotateVector(FVector(-.8, 0., .6));
     if (bUseGrip)
@@ -498,18 +667,26 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         Combat->GetBladeEndpoints(Base, Tip);
         const FVector ToTip = Tip - Palm;
         float Weight = 1.f;
+        const bool bThrust = Combat->IsThrustAttack();
+        // The fixed review sword extends past the existing reach cap at full
+        // extension. Ease the display shaft to the exposed combat length on
+        // the draw, and restore its carry length during the retreat, instead
+        // of snapping lengths between phases.
+        constexpr double ThrustDisplayLength = 80.;
         if (Phase == EFFCombatPhase::Windup)
         {
-            Weight = FMath::SmoothStep(.86f, 1.f, Progress);
+            Weight = FMath::SmoothStep(bThrust ? .66f : .86f, 1.f, Progress);
+            if (bThrust) { Length = FMath::Lerp(Length, ThrustDisplayLength, FMath::SmoothStep(.12f, .8f, Progress)); }
         }
         else if (Phase == EFFCombatPhase::Recovery)
         {
             Weight = 1.f - FMath::SmoothStep(0.f, .12f, Progress);
+            if (bThrust) { Length = FMath::Lerp(ThrustDisplayLength, Length, FMath::SmoothStep(.12f, .90f, Progress)); }
         }
         Direction = FMath::Lerp(Direction, ToTip.GetSafeNormal(), Weight);
         Length = FMath::Lerp(Length, ToTip.Size(), Weight);
     }
-    else if (Phase == EFFCombatPhase::Guard)
+    else if (Phase == EFFCombatPhase::Guard && !HasPlayerBuckler())
     {
         FVector Guard(.35, -.64, Combat->IsParrying() ? .93 : .76);
         if (ImpactAge < ImpactDuration)
@@ -554,7 +731,7 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     const FVector Crossguard = FMath::Lerp(FVector::CrossProduct(FVector::UpVector, Direction),
         Facing.GetRightVector(), OverheadWeight);
     FQuat Aim = FQuat(Direction, .68) * FRotationMatrix::MakeFromXY(Direction, Crossguard).ToQuat();
-    if (bUseGrip && !Combat->IsHeavyAttack())
+    if (bUseGrip && (!Combat->IsHeavyAttack() || Combat->IsThrustAttack()))
     {
         // The thumb side of the grip sets the edge, even as the blade passes
         // vertical. Carry that roll through the correction to the combat tip.
@@ -585,6 +762,20 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
 void UFFDuelPresentation::OnSwordContact(EFFCombatResult Result, const FFFSwordContact& Contact)
 {
     ImpactOrigin = Contact.ImpactPoint;
+    BucklerReactionAge = HasPlayerBuckler()
+        && (Result == EFFCombatResult::Blocked || Result == EFFCombatResult::Parried) ? 0.f : 1.f;
+    if (HasPlayerBuckler() && (Result == EFFCombatResult::Blocked || Result == EFFCombatResult::Parried
+        || Result == EFFCombatResult::GuardBroken))
+    {
+        // The contact rules remain unchanged; display the resolved defense on
+        // the visible shield rather than on the old sword/chest contact point.
+        const FTransform Shield = Buckler->GetComponentTransform();
+        FVector Local = Shield.InverseTransformPosition(Contact.ImpactPoint);
+        Local.Z = 0.;
+        Local = Local.GetClampedToMaxSize(13.);
+        Local.Z = 10.5;
+        ImpactOrigin = Shield.TransformPosition(Local);
+    }
     ImpactResult = Result;
     ImpactAge = 0.f;
     bFreshImpact = true;
@@ -597,11 +788,11 @@ void UFFDuelPresentation::OnSwordContact(EFFCombatResult Result, const FFFSwordC
     {
     case EFFCombatResult::Blocked:
         Color = FLinearColor(.69f, .78f, 1.f);
-        ImpactDuration = .19f;
+        ImpactDuration = HasPlayerBuckler() ? .25f : .19f;
         break;
     case EFFCombatResult::Parried:
         Color = FLinearColor(.06f, .94f, 1.f);
-        ImpactDuration = .32f;
+        ImpactDuration = HasPlayerBuckler() ? .40f : .32f;
         break;
     case EFFCombatResult::GuardBroken:
         Color = FLinearColor(1.f, .085f, .018f);
@@ -676,7 +867,7 @@ void UFFDuelPresentation::UpdateEffects(EFFCombatPhase Phase, float Progress, fl
     {
         Glow = 660.f * (1.f - Progress);
     }
-    else if (Combat->IsParrying())
+    else if (Combat->IsParrying() && !HasPlayerBuckler())
     {
         Glow = 1450.f * (1.f - Progress);
         GlowColor = FLinearColor(.40f, .82f, 1.f);
