@@ -31,6 +31,8 @@ public:
     UFFDuelPresentation();
     void Initialize(UFFCombatComponent* Combat, bool bEnemy);
     void SetPlayerSwordQuality(int32 Quality);
+    void SetPlayerBuckler(bool bEquipped);
+    bool HasPlayerBuckler() const;
 
 protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
@@ -40,8 +42,10 @@ private:
     friend class UFFCombatPoseTick;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFSwordPresentationTest;
+    friend class FFFPracticePlayTest;
 #endif
     void BuildSword();
+    void BuildBuckler();
     void BuildEnemyArmor();
     void BuildEffects();
     void AddVisual(USceneComponent& Part, USceneComponent& Parent, FName Socket = NAME_None);
@@ -60,6 +64,7 @@ private:
     UPROPERTY() TObjectPtr<USkeletalMeshComponent> CharacterMesh;
     UPROPERTY(Transient) TObjectPtr<UFFCombatPoseTick> PoseTick;
     UPROPERTY() TObjectPtr<USceneComponent> Sword;
+    UPROPERTY() TObjectPtr<USceneComponent> Buckler;
     UPROPERTY() TObjectPtr<USceneComponent> Steel;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> SwordPoint;
     UPROPERTY() TObjectPtr<UPointLightComponent> SwordLight;
@@ -91,6 +96,7 @@ private:
     UPROPERTY() TObjectPtr<UAnimSequence> PlayerHeavyStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> OverheadStrike;
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> GuardPose;
+    UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> BucklerGuardPose;
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> CarryPose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
     UPROPERTY() TObjectPtr<UAnimSequenceBase> CurrentPose;
@@ -104,6 +110,8 @@ private:
     FVector GripEdge = FVector::ZeroVector;
     float GripWeight = 0.f;
     float SettleTime = 0.f;
+    float BucklerRaise = 0.f;
+    float BucklerReactionAge = 1.f;
     FVector PointRest = FVector::ZeroVector;
     FLinearColor Accent = FLinearColor::White;
     float DeathTime = 0.f;

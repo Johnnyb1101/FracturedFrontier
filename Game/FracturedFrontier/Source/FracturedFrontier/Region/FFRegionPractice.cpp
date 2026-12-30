@@ -38,7 +38,7 @@ void AFFRegionSession::SetPracticeMenu(bool bOpen)
     PendingKeys.Reset();
     bRollRequested = false;
     TransitionFrame = GFrameCounter;
-    if (!bOpen) { HUD->PracticePanel(false, bPracticing, Mine->IsFighting(), FString(), FString()); }
+    if (!bOpen) { HUD->PracticePanel(false, bPracticing, Mine->IsFighting(), FString(), false, FString()); }
     Refresh();
 }
 
@@ -92,6 +92,12 @@ void AFFRegionSession::PracticeKey(FKey Key)
         Mine->RefillPracticeVitals();
         PracticeNote = TEXT("Health and stamina restored");
     }
+    else if (Key == EKeys::Seven)
+    {
+        bPracticeBuckler = !bPracticeBuckler;
+        if (bPracticing) { Mine->EquipPracticeBuckler(bPracticeBuckler); }
+        PracticeNote = bPracticeBuckler ? TEXT("Iron buckler selected") : TEXT("Sword-only loadout selected");
+    }
     if (bPracticeMenu)
     {
         TransitionFrame = GFrameCounter;
@@ -106,6 +112,7 @@ void AFFRegionSession::StartPractice(bool bBoss)
         PracticeNote = TEXT("Could not prepare the practice weapon");
         return;
     }
+    Mine->EquipPracticeBuckler(bPracticeBuckler);
     if (!bPracticing)
     {
         JourneyPose = Player->GetActorTransform();
@@ -187,14 +194,15 @@ void AFFRegionSession::RefreshPractice()
     const FString SwordName = PracticeSwordName(PracticeQuality);
     if (bPracticeMenu)
     {
-        HUD->PracticePanel(true, bPracticing, Mine->IsFighting(), SwordName, PracticeNote);
+        HUD->PracticePanel(true, bPracticing, Mine->IsFighting(), SwordName, bPracticeBuckler, PracticeNote);
         return;
     }
     FFFRegionView View;
     DescribeMine(View);
     DescribeBoss(View);
     View.Experience = TEXT("PRACTICE     /     [ M ]   Menu");
-    View.Effects = SwordName + (IsNight() ? TEXT("     /     Night") : TEXT("     /     Day"));
+    View.Effects = SwordName + (bPracticeBuckler ? TEXT(" + Iron buckler") : TEXT(""))
+        + (IsNight() ? TEXT("     /     Night") : TEXT("     /     Day"));
     View.Supplies = TEXT("Journey paused     /     No saves or rewards");
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     Sword->SetVisibility(false);

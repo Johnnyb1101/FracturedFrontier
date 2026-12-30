@@ -28,13 +28,14 @@ public:
     void Scene(const FString& Heading, const FString& Subtitle, bool bCanSkip);
 
 #if UE_BUILD_DEVELOPMENT
-    void PracticePanel(bool bShow, bool bInPractice, bool bFighting, const FString& SwordName, const FString& Note);
+    void PracticePanel(bool bShow, bool bInPractice, bool bFighting, const FString& SwordName, bool bBuckler, const FString& Note);
 #endif
 
 private:
 #if UE_BUILD_DEVELOPMENT
     TWeakObjectPtr<UCanvasPanel> PracticeOverlay;
     TWeakObjectPtr<UTextBlock> PracticeSword;
+    TWeakObjectPtr<UTextBlock> PracticeShield;
     TWeakObjectPtr<UTextBlock> PracticeStatus;
     TWeakObjectPtr<UTextBlock> PracticeReturn;
     TWeakObjectPtr<UTextBlock> PracticeResume;

@@ -126,7 +126,7 @@ void AFFRegionSession::BeginPlay()
 #endif
     }
 #if UE_BUILD_DEVELOPMENT
-    for (const FKey& Key : {EKeys::M, EKeys::Six})
+    for (const FKey& Key : {EKeys::M, EKeys::Six, EKeys::Seven})
     {
         InputComponent->BindKey(Key, IE_Released, this, &ThisClass::PracticeKey).bExecuteWhenPaused = true;
     }

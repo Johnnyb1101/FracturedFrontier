@@ -10,7 +10,7 @@
 #include "Blueprint/WidgetTree.h"
 
 void UFFRegionHUD::PracticePanel(bool bShow, bool bInPractice, bool bFighting,
-    const FString& SwordName, const FString& Note)
+    const FString& SwordName, bool bBuckler, const FString& Note)
 {
     // Replace the journey shortcuts while their actions are unavailable.
     for (const TCHAR* Name : {TEXT("GuideBacking"), TEXT("HomeHint"), TEXT("SaveHint"), TEXT("CopyHint")})
@@ -72,7 +72,7 @@ void UFFRegionHUD::PracticePanel(bool bShow, bool bInPractice, bool bFighting,
         Box(42., 181., 616., 1., FLinearColor(.13f, .22f, .21f));
         auto Row = [&](int32 Number, const TCHAR* Title)
         {
-            const double Y = 205. + (Number - 1) * 54.;
+            const double Y = 205. + (Number - 1) * 47.;
             Box(42., Y, 42., 41., FLinearColor(.043f, .109f, .097f));
             Label(55., Y + 3., 21.f, Mint, *FString::FromInt(Number));
             return Label(107., Y + 3., 21.f, White, Title);
@@ -80,10 +80,12 @@ void UFFRegionHUD::PracticePanel(bool bShow, bool bInPractice, bool bFighting,
         Row(1, TEXT("Fight the Mine Warden"));
         Row(2, TEXT("Fight the Bellbreaker"));
         Row(3, TEXT("Switch weapon"));
-        PracticeSword = Label(405., 208. + 54. * 2., 21.f, Gold, TEXT(""));
+        PracticeSword = Label(405., 208. + 47. * 2., 21.f, Gold, TEXT(""));
         PracticeRefill = Row(4, TEXT("Restore health and stamina"));
         PracticeRetry = Row(5, TEXT("Restart encounter"));
         PracticeReturn = Row(6, TEXT("Return to journey"));
+        Row(7, TEXT("Toggle off-hand shield"));
+        PracticeShield = Label(405., 208. + 47. * 6., 21.f, Gold, TEXT(""));
         Box(42., 543., 616., 1., FLinearColor(.13f, .22f, .21f));
         PracticeStatus = Label(42., 562., 18.f, Mint, TEXT(""));
         PracticeResume = Label(42., 604., 19.f, Gold, TEXT(""));
@@ -92,6 +94,7 @@ void UFFRegionHUD::PracticePanel(bool bShow, bool bInPractice, bool bFighting,
     if (bShow)
     {
         PracticeSword->SetText(FText::FromString(SwordName));
+        PracticeShield->SetText(FText::FromString(bBuckler ? TEXT("Iron buckler") : TEXT("None")));
         PracticeRefill->SetRenderOpacity(bFighting ? 1.f : .35f);
         PracticeRetry->SetRenderOpacity(bInPractice ? 1.f : .35f);
         PracticeReturn->SetRenderOpacity(bInPractice ? 1.f : .35f);

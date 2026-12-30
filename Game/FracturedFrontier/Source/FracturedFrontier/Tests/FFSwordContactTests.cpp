@@ -496,6 +496,33 @@ bool FFFSwordPresentationTest::RunTest(const FString& Parameters)
     {
         TestFalse(TEXT("Contact sparks clear"), Spark->IsVisible());
     }
+    Visual->SetPlayerBuckler(true);
+    if (!TestTrue(TEXT("Practice buckler attached"), Visual->HasPlayerBuckler())) { return false; }
+    const FVector GuardTarget = FVector::ForwardVector.RotateAngleAxis(60., FVector::UpVector) * 110.;
+    for (const float GuardAge : {.10f, .30f})
+    {
+        const bool bParry = GuardAge < .24f;
+        Duel.Reset(GuardTarget);
+        TestTrue(TEXT("Enemy attacks the buckler fighter"), Duel.Enemy->TryAttack());
+        Duel.AdvanceFrame(.70f - GuardAge, true);
+        TestTrue(TEXT("Same guard input raises the buckler"), Duel.Player->StartGuard());
+        Visual->UpdateEffects(EFFCombatPhase::Guard, 0.f, 0.f);
+        TestFalse(TEXT("Sword does not glow for a buckler parry window"), Visual->SwordLight->IsVisible());
+        Duel.AdvanceFrame(.31f, true);
+        const auto* Defense = Duel.ExpectContact(*this, TEXT("Buckler contact"), true,
+            bParry ? EFFCombatResult::Parried : EFFCombatResult::Blocked);
+        if (!Defense) { return false; }
+        Visual->UpdateImpact(0.f);
+        const FVector Local = Visual->Buckler->GetComponentTransform().InverseTransformPosition(
+            Visual->ImpactLight->GetComponentLocation());
+        TestTrue(TEXT("Resolved defense sparks appear on the shield face"), Visual->ImpactLight->IsVisible()
+            && FMath::IsNearlyEqual(Local.Z, 10.5, .01) && Local.Size2D() <= 13.01);
+        TestEqual(TEXT("Buckler preserves the defense stamina cost"), Duel.Player->GetStamina(), bParry ? 95.f : 73.f);
+        TestEqual(TEXT("Only a successful parry staggers the enemy"),
+            Duel.Enemy->GetPhase() == EFFCombatPhase::Stagger, bParry);
+        TestEqual(TEXT("Both valid defenses preserve health"), Duel.Player->GetHealth(), 100.f);
+    }
+    Visual->SetPlayerBuckler(false);
     // Reuse the same rig for the shorter weapon and the vertical attack.
     Duel.Reset(FVector(340., 0., 0.));
     Duel.Player->ConfigureBellbreaker();
