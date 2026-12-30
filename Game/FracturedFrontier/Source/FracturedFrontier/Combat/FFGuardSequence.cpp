@@ -47,11 +47,11 @@ UFFGuardSequence::UFFGuardSequence(const FObjectInitializer& Initializer) : Supe
     }
 }
 
-UFFGuardSequence* UFFGuardSequence::Create(UObject* Outer)
+UFFGuardSequence* UFFGuardSequence::Create(UObject* Outer, UAnimSequence* Stance)
 {
     auto* Sequence = NewObject<UFFGuardSequence>(Outer, NAME_None, RF_Transient);
     const auto* Defaults = GetDefault<UFFGuardSequence>();
-    Sequence->Guard = Defaults->Guard;
+    Sequence->Guard = Stance ? Stance : Defaults->Guard.Get();
     Sequence->Steps = Defaults->Steps;
     if (!ensure(Sequence->Guard && Sequence->Steps.Num() == DirectionCount
         && !Sequence->Steps.Contains(nullptr))) { return nullptr; }

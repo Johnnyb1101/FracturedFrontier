@@ -64,6 +64,16 @@ UFFDuelPresentation::UFFDuelPresentation()
         TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Opening(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordOpen.AS_FFSwordOpen"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerOpening(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordOpen_WristTest.AS_FFSwordOpen_WristTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerReturn(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordReturn_CoordinatedTest.AS_FFSwordReturn_CoordinatedTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerLinkedReturn(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordLinkedReturn_CoordinatedTest.AS_FFSwordLinkedReturn_CoordinatedTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerDiagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordDiagonal_EdgeReadyTest.AS_FFSwordDiagonal_EdgeReadyTest"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> PlayerLinkedDiagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordLinkedDiagonal_EdgeReadyTest.AS_FFSwordLinkedDiagonal_EdgeReadyTest"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Return(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordReturn.AS_FFSwordReturn"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Diagonal(TEXT(
@@ -85,6 +95,11 @@ UFFDuelPresentation::UFFDuelPresentation()
     CylinderShape = Cylinder.Object;
     ShapeMaterial = Material.Object;
     OpeningStrike = Opening.Object;
+    PlayerOpeningStrike = PlayerOpening.Object;
+    PlayerReturnStrike = PlayerReturn.Object;
+    PlayerLinkedReturnStrike = PlayerLinkedReturn.Object;
+    PlayerDiagonalStrike = PlayerDiagonal.Object;
+    PlayerLinkedDiagonalStrike = PlayerLinkedDiagonal.Object;
     ReturnStrike = Return.Object;
     DiagonalStrike = Diagonal.Object;
     LinkedReturnStrike = LinkedReturn.Object;
@@ -109,6 +124,21 @@ void UFFDuelPresentation::Initialize(UFFCombatComponent* InCombat, bool bInEnemy
     MeshProfile = Mesh->GetCollisionProfileName();
     Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
     bEnemy = bInEnemy;
+    // The approved light-sword clips form one coherent set for the player only.
+    // Never mix a revised seam with a shared clip if an asset is unavailable.
+    if (!bEnemy && PlayerOpeningStrike && PlayerReturnStrike && PlayerLinkedReturnStrike
+        && PlayerDiagonalStrike && PlayerLinkedDiagonalStrike)
+    {
+        CarryPose = UFFGuardSequence::Create(this, PlayerOpeningStrike);
+        if (CarryPose)
+        {
+            OpeningStrike = PlayerOpeningStrike;
+            ReturnStrike = PlayerReturnStrike;
+            LinkedReturnStrike = PlayerLinkedReturnStrike;
+            DiagonalStrike = PlayerDiagonalStrike;
+            LinkedDiagonalStrike = PlayerLinkedDiagonalStrike;
+        }
+    }
     Accent = bEnemy ? FLinearColor(.95f, .09f, .025f) : FLinearColor(1.f, .59f, .17f);
     BuildSword();
     if (bEnemy)
@@ -399,7 +429,7 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         const EFFLightCut Previous = Combat->GetContinuableLightCut();
         // The end and start keys share a trajectory. Continue through the seam
         // even if no second click arrives, then let the idle blend take over.
-        if (Previous == EFFLightCut::Opening && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike))
+        if (!CarryPose && Previous == EFFLightCut::Opening && (CurrentPose == OpeningStrike || CurrentPose == ReturnStrike))
         {
             Pose = ReturnStrike;
         }
@@ -429,6 +459,21 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     {
         Pose = StaggerPose;
         Sample = FMath::Lerp(.04f, .96f, Progress);
+    }
+
+    // The first cut settles into its neutral carry rather than pre-drawing a
+    // second attack. Hold the same grip during travel while animating the legs.
+    if (!Pose && Phase == EFFCombatPhase::Idle && CarryPose)
+    {
+        const ACharacter* Fighter = Cast<ACharacter>(GetOwner());
+        if (Fighter && Fighter->GetCharacterMovement()->IsMovingOnGround())
+        {
+            const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
+            CarryPose->Advance(Velocity, DeltaTime, CurrentPose != CarryPose);
+            Pose = CarryPose;
+            Sample = 0.f;
+            SettleTime = 0.f;
+        }
     }
 
     if (!Combat->IsAttacking() && (Phase != EFFCombatPhase::Idle || !Pose)) { SettleTime = 0.f; }
@@ -478,10 +523,10 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         ? FMath::Lerp(Wrist, CharacterMesh->GetSocketLocation(MiddleFinger), .57) : Wrist;
     const FQuat Facing = GetOwner()->GetActorQuat();
     const double Sway = FMath::Sin(GetWorld()->GetTimeSeconds() * 3.4) * .035;
-    FVector Direction = Facing.RotateVector(FVector(.65, .41, .41 + Sway)).GetSafeNormal();
+    FVector Direction = Facing.RotateVector(FVector(.65, CarryPose ? -.61 : .41, .41 + Sway)).GetSafeNormal();
     double Length = GuardOffset + BladeLength;
     const bool bUseGrip = Combat->IsAttacking() || (Phase == EFFCombatPhase::Idle && CurrentPose
-        && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike));
+        && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike || CurrentPose == CarryPose));
     const FQuat Hand = CharacterMesh->GetSocketQuaternion(RightHand);
     const FVector Grip = Hand.RotateVector(FVector(-.8, 0., .6));
     if (bUseGrip)

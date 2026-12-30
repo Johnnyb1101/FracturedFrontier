@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Animation/AnimSequence.h"
 #include "Combat/FFCombatComponent.h"
 #include "Combat/FFDuelPresentation.h"
 #include "Components/BoxComponent.h"
@@ -345,6 +346,32 @@ bool FFFSwordPresentationTest::RunTest(const FString& Parameters)
     Visual->RegisterComponent();
     Visual->Initialize(Duel.Player, false);
     if (!TestNotNull(TEXT("Sword attached"), Visual->Steel.Get())) { return false; }
+    // Verify runtime selection, not only the existence of the authoring assets.
+    const auto CheckClip = [&](const TCHAR* Label, const UAnimSequence* Clip, const TCHAR* Expected)
+    {
+        TestEqual(Label, GetNameSafe(Clip), FString(Expected));
+    };
+    CheckClip(TEXT("Player uses the approved opening"), Visual->OpeningStrike.Get(), TEXT("AS_FFSwordOpen_WristTest"));
+    CheckClip(TEXT("Player uses the coordinated delayed return"), Visual->ReturnStrike.Get(), TEXT("AS_FFSwordReturn_CoordinatedTest"));
+    CheckClip(TEXT("Player uses the coordinated linked return"), Visual->LinkedReturnStrike.Get(), TEXT("AS_FFSwordLinkedReturn_CoordinatedTest"));
+    CheckClip(TEXT("Player uses the edge-ready delayed third"), Visual->DiagonalStrike.Get(), TEXT("AS_FFSwordDiagonal_EdgeReadyTest"));
+    CheckClip(TEXT("Player uses the edge-ready linked third"), Visual->LinkedDiagonalStrike.Get(), TEXT("AS_FFSwordLinkedDiagonal_EdgeReadyTest"));
+    CheckClip(TEXT("Player heavy cut remains unchanged"), Visual->HeavyStrike.Get(), TEXT("AS_FFSwordHeavy"));
+    CheckClip(TEXT("Player overhead cut remains unchanged"), Visual->OverheadStrike.Get(), TEXT("AS_FFSwordOverhead"));
+    TestTrue(TEXT("Player has the matching locomotion carry"), Visual->CarryPose != nullptr);
+
+    auto* Rival = CastChecked<ACharacter>(Duel.Enemy->GetOwner());
+    Rival->GetMesh()->SetSkeletalMesh(Mannequin);
+    auto* EnemyVisual = NewObject<UFFDuelPresentation>(Rival);
+    EnemyVisual->RegisterComponent();
+    EnemyVisual->Initialize(Duel.Enemy, true);
+    CheckClip(TEXT("Enemy opening remains unchanged"), EnemyVisual->OpeningStrike.Get(), TEXT("AS_FFSwordOpen"));
+    CheckClip(TEXT("Enemy delayed return remains unchanged"), EnemyVisual->ReturnStrike.Get(), TEXT("AS_FFSwordReturn"));
+    CheckClip(TEXT("Enemy linked return remains unchanged"), EnemyVisual->LinkedReturnStrike.Get(), TEXT("AS_FFSwordLinkedReturn"));
+    CheckClip(TEXT("Enemy delayed third remains unchanged"), EnemyVisual->DiagonalStrike.Get(), TEXT("AS_FFSwordDiagonal"));
+    CheckClip(TEXT("Enemy linked third remains unchanged"), EnemyVisual->LinkedDiagonalStrike.Get(), TEXT("AS_FFSwordLinkedDiagonal"));
+    TestTrue(TEXT("Enemy does not receive the player carry"), EnemyVisual->CarryPose == nullptr);
+
     UStaticMeshComponent* Point = Visual->SwordPoint;
     if (!TestNotNull(TEXT("Visible sword point"), Point)) { return false; }
     const FBox Bounds = Point->GetStaticMesh()->GetBoundingBox();

@@ -78,6 +78,11 @@ private:
     UPROPERTY() TObjectPtr<UStaticMesh> CylinderShape;
     UPROPERTY() TObjectPtr<UMaterialInterface> ShapeMaterial;
     UPROPERTY() TObjectPtr<UAnimSequence> OpeningStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> PlayerOpeningStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> PlayerReturnStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> PlayerLinkedReturnStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> PlayerDiagonalStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> PlayerLinkedDiagonalStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> ReturnStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> DiagonalStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> LinkedReturnStrike;
@@ -85,6 +90,7 @@ private:
     UPROPERTY() TObjectPtr<UAnimSequence> HeavyStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> OverheadStrike;
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> GuardPose;
+    UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> CarryPose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
     UPROPERTY() TObjectPtr<UAnimSequenceBase> CurrentPose;
     UPROPERTY() TObjectPtr<UAnimMontage> CurrentMontage;

@@ -5,7 +5,7 @@
 
 class UAnimSequence;
 
-/** Per-fighter montage source. The guard holds the torso while travel drives the feet. */
+/** Per-fighter montage source. A held upper-body pose while travel drives the feet. */
 UCLASS(Transient, NotBlueprintable)
 class UFFGuardSequence final : public UAnimSequenceBase
 {
@@ -13,7 +13,7 @@ class UFFGuardSequence final : public UAnimSequenceBase
 
 public:
     explicit UFFGuardSequence(const FObjectInitializer& Initializer);
-    static UFFGuardSequence* Create(UObject* Outer);
+    static UFFGuardSequence* Create(UObject* Outer, UAnimSequence* Stance = nullptr);
     void Advance(const FVector& LocalVelocity, float DeltaSeconds, bool bNewGuard = false);
 
     virtual float GetPlayLength() const override;
