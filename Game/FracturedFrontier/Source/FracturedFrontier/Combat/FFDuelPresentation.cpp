@@ -482,11 +482,12 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     double Length = GuardOffset + BladeLength;
     const bool bUseGrip = Combat->IsAttacking() || (Phase == EFFCombatPhase::Idle && CurrentPose
         && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike));
+    const FQuat Hand = CharacterMesh->GetSocketQuaternion(RightHand);
+    const FVector Grip = Hand.RotateVector(FVector(-.8, 0., .6));
     if (bUseGrip)
     {
         // All sword clips share a grip axis in hand_r space. Follow the wrist through
         // the draw, follow-through and handoff, even if the fighter has turned.
-        const FVector Grip = CharacterMesh->GetSocketQuaternion(RightHand).RotateVector(FVector(-.8, 0., .6));
         GripWeight = FMath::Min(1.f, GripWeight + GetWorld()->GetDeltaSeconds() / .09f);
         Direction = FMath::Lerp(Direction, Grip, GripWeight);
     }
@@ -548,25 +549,34 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         Direction = FMath::Lerp(Direction, Facing.RotateVector(GripDirection), GripWeight);
     }
     Direction.Normalize();
-    // The rising cut can pass vertical before the next click. Ease into the
-    // overhead grip while the blade still has a well-defined horizontal heading.
-    float OverheadWeight = 0.f;
-    if (Combat->IsOverheadAttack() || (bUseGrip && CurrentPose == DiagonalStrike))
-    {
-        OverheadWeight = 1.f;
-    }
-    else if ((CurrentPose == ReturnStrike || CurrentPose == LinkedReturnStrike) && Phase == EFFCombatPhase::Recovery)
-    {
-        OverheadWeight = FMath::SmoothStep(.08f, .48f, Progress);
-    }
-    else if (!bUseGrip && GripDirection.Z > .88)
-    {
-        OverheadWeight = GripWeight;
-    }
+    const float OverheadWeight = Combat->IsOverheadAttack() ? 1.f
+        : (!bUseGrip && GripDirection.Z > .88 ? GripWeight : 0.f);
     const FVector Crossguard = FMath::Lerp(FVector::CrossProduct(FVector::UpVector, Direction),
         Facing.GetRightVector(), OverheadWeight);
-    const FQuat Aim = FRotationMatrix::MakeFromXY(Direction, Crossguard).ToQuat();
-    Sword->SetWorldLocationAndRotation(Palm, FQuat(Direction, .68) * Aim);
+    FQuat Aim = FQuat(Direction, .68) * FRotationMatrix::MakeFromXY(Direction, Crossguard).ToQuat();
+    if (bUseGrip && !Combat->IsHeavyAttack())
+    {
+        // The thumb side of the grip sets the edge, even as the blade passes
+        // vertical. Carry that roll through the correction to the combat tip.
+        const FVector Edge = Hand.RotateVector(FVector(.6, 0., .8));
+        const FVector AlignedEdge = FQuat::FindBetweenNormals(Grip, Direction).RotateVector(Edge);
+        const FQuat Cut = FRotationMatrix::MakeFromXY(Direction, AlignedEdge).ToQuat();
+        Aim = FQuat::Slerp(Aim, Cut, GripWeight);
+        GripEdge = Facing.UnrotateVector(Aim.GetRightVector());
+    }
+    else if (bUseGrip)
+    {
+        GripEdge = FVector::ZeroVector;
+    }
+    else if (GripWeight > 0.f && !GripEdge.IsZero())
+    {
+        // Blend from a fixed local edge so wrist motion during release cannot
+        // accumulate extra roll from frame to frame.
+        const FQuat Align = FQuat::FindBetweenNormals(Facing.RotateVector(GripDirection), Direction);
+        const FVector Edge = Align.RotateVector(Facing.RotateVector(GripEdge));
+        Aim = FQuat::Slerp(Aim, FRotationMatrix::MakeFromXY(Direction, Edge).ToQuat(), GripWeight);
+    }
+    Sword->SetWorldLocationAndRotation(Palm, Aim);
     const double Shaft = Length - GuardOffset - PointLength;
     Steel->SetRelativeScale3D(FVector(Shaft / (BladeLength - PointLength), 1., 1.));
     SwordPoint->SetRelativeLocation(PointRest + FVector(Length - GuardOffset - BladeLength, 0., 0.));

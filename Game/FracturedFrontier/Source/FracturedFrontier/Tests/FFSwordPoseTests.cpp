@@ -26,6 +26,18 @@ namespace
 
         FVector Position(ESwordPoseJoint Joint) const { return Joints[Joint].GetTranslation(); }
         FQuat Rotation(ESwordPoseJoint Joint) const { return Joints[Joint].GetRotation(); }
+
+        double ArmLength() const
+        {
+            return FVector::Dist(Position(Shoulder), Position(Elbow))
+                + FVector::Dist(Position(Elbow), Position(Hand));
+        }
+
+        double ArmExtension() const
+        {
+            const double Length = ArmLength();
+            return Length > 0. ? FVector::Dist(Position(Shoulder), Position(Hand)) / Length : 1.;
+        }
     };
 }
 
@@ -82,14 +94,18 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
     constexpr int32 Steps = 3 * StepsPerPhase;
     constexpr const TCHAR* ClipNames[] = {
         TEXT("AS_FFSwordOpen"), TEXT("AS_FFSwordReturn"), TEXT("AS_FFSwordDiagonal"),
+        TEXT("AS_FFSwordLinkedReturn"), TEXT("AS_FFSwordLinkedDiagonal"),
         TEXT("AS_FFSwordHeavy"), TEXT("AS_FFSwordOverhead")
     };
-    enum ESwordClip { Open, Return, Diagonal, Heavy, Overhead };
+    enum ESwordClip { Open, Return, Diagonal, LinkedReturn, LinkedDiagonal, Heavy, Overhead };
     constexpr int32 ClipCount = UE_ARRAY_COUNT(ClipNames);
     TArray<FSwordPoseSample> Paths[ClipCount];
     for (int32 ClipIndex = 0; ClipIndex < ClipCount; ++ClipIndex)
     {
         const FString Name = ClipNames[ClipIndex];
+        const bool bLight = ClipIndex < Heavy;
+        const bool bReturn = ClipIndex == Return || ClipIndex == LinkedReturn;
+        const bool bDiagonal = ClipIndex == Diagonal || ClipIndex == LinkedDiagonal;
         const FString Path = FString::Printf(TEXT("/Game/FracturedFrontier/Combat/%s.%s"), *Name, *Name);
         auto* Clip = LoadObject<UAnimSequence>(nullptr, *Path);
         if (!TestNotNull(Name, Clip)) { return false; }
@@ -125,11 +141,11 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
                 // Verify the authored wrist follows the cut even before the visible tip
                 // is pinned to the combat sample. Forward is +Y in the mannequin mesh.
                 FVector Axis = FVector::UpVector;
-                if (ClipIndex == Return) { Axis = (-Axis).RotateAngleAxis(48., FVector::RightVector); }
-                if (ClipIndex == Diagonal || ClipIndex == Overhead) { Axis = FVector::ForwardVector; }
+                if (bReturn) { Axis = (-Axis).RotateAngleAxis(48., FVector::RightVector); }
+                if (bDiagonal || ClipIndex == Overhead) { Axis = FVector::ForwardVector; }
                 const double Alpha = static_cast<double>(Step - StepsPerPhase) / StepsPerPhase;
                 double Angle = 60. - 120. * Alpha;
-                if (ClipIndex == Diagonal && Alpha > .5)
+                if (bDiagonal && Alpha > .5)
                 {
                     const double Down = 2. * Alpha - 1.;
                     Angle = -Down * (60. - 12. * Down - 12. * Down * Down);
@@ -143,12 +159,10 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
             bFixedRoot &= Sample.Position(Root).Equals(Paths[Open][0].Position(Root), .5)
                 && Sample.Rotation(Root).AngularDistance(Paths[Open][0].Rotation(Root)) < .02;
             MaxTorsoTurn = FMath::Max(MaxTorsoTurn, Sample.Rotation(Spine).AngularDistance(Start.Rotation(Spine)));
-            const FVector ShoulderToElbow = Sample.Position(Elbow) - Sample.Position(Shoulder);
-            const FVector ElbowToHand = Sample.Position(Hand) - Sample.Position(Elbow);
-            const double ArmLength = ShoulderToElbow.Size() + ElbowToHand.Size();
-            const FVector ShoulderToHand = ShoulderToElbow + ElbowToHand;
-            bBentElbow &= ArmLength > 0. && ShoulderToHand.Size() < .99 * ArmLength;
-            if (ArmLength > 0.)
+            const double ArmLength = Sample.ArmLength();
+            const FVector ShoulderToHand = Sample.Position(Hand) - Sample.Position(Shoulder);
+            bBentElbow &= ArmLength > 0. && ShoulderToHand.Size() < (bLight ? .9999 : .99) * ArmLength;
+            if (!bLight && ArmLength > 0.)
             {
                 MaxForwardReach = FMath::Max(MaxForwardReach, ShoulderToHand.Y / ArmLength);
             }
@@ -157,11 +171,38 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
         TestTrue(Name + TEXT(" moves continuously through all three phases"), bContinuous);
         TestTrue(Name + TEXT(" keeps the sword elbow bent"), bBentElbow);
         TestTrue(Name + TEXT(" aligns the grip with the active arc"), bGripFollowsArc);
-        TestTrue(FString::Printf(TEXT("%s avoids a straight forward thrust (reach ratio %.2f)"), *Name, MaxForwardReach),
-            MaxForwardReach < .92);
-        if (ClipIndex <= Diagonal)
+        if (bLight)
         {
             TestTrue(Name + TEXT(" keeps the root fixed throughout the combo"), bFixedRoot);
+            const int32 MidActive = StepsPerPhase + StepsPerPhase / 2;
+            const double Extension = Samples[MidActive].ArmExtension();
+            TestTrue(FString::Printf(TEXT("%s nearly extends the sword arm at mid-active (ratio %.4f)"), *Name, Extension),
+                Extension >= .97);
+            const double DrawExtension = Samples[StepsPerPhase].ArmExtension();
+            const double RecoveryExtension = Samples.Last().ArmExtension();
+            TestTrue(FString::Printf(TEXT("%s bends the sword arm in the draw and recovery (ratios %.4f and %.4f)"),
+                *Name, DrawExtension, RecoveryExtension), FMath::Max(DrawExtension, RecoveryExtension) < Extension - .005);
+
+            const FSwordPoseSample& Before = Samples[MidActive - StepsPerPhase / 8];
+            const FSwordPoseSample& After = Samples[MidActive + StepsPerPhase / 8];
+            const FVector Travel = After.Position(Hand) - Before.Position(Hand);
+            TestTrue(Name + TEXT(" sweeps the hand across the target through mid-active"),
+                FMath::Square(Travel.X) + FMath::Square(Travel.Z) > FMath::Square(Travel.Y));
+            const FVector Edge = Samples[MidActive].Rotation(Hand).RotateVector(FVector(.6, 0., .8));
+            TestTrue(Name + TEXT(" leads with a cutting edge instead of the flat of the blade"),
+                FMath::Abs(FVector::DotProduct(Edge, Travel.GetSafeNormal())) > .8);
+            const FQuat BeforeWrist = Before.Rotation(Elbow).Inverse() * Before.Rotation(Hand);
+            const FQuat AfterWrist = After.Rotation(Elbow).Inverse() * After.Rotation(Hand);
+            TestTrue(Name + TEXT(" turns the hand relative to the forearm through mid-active"),
+                BeforeWrist.AngularDistance(AfterWrist) > FMath::DegreesToRadians(1.));
+        }
+        else
+        {
+            TestTrue(FString::Printf(TEXT("%s avoids a straight forward thrust (reach ratio %.2f)"), *Name, MaxForwardReach),
+                MaxForwardReach < .92);
+        }
+        if (ClipIndex <= Diagonal)
+        {
             // Every click can be the last. Step onto the leading foot, transfer
             // weight, then recover the stance before the montage blends to idle.
             const ESwordPoseJoint Lead = ClipIndex == Return ? RightFoot : LeftFoot;
@@ -185,7 +226,7 @@ bool FFFSwordPoseTest::RunTest(const FString& Parameters)
             TestTrue(Name + TEXT(" recovers the stepping foot before idle"),
                 Samples.Last().Position(Lead).Equals(Stance.Position(Lead), 1.));
         }
-        else
+        else if (!bLight)
         {
             TestTrue(FString::Printf(TEXT("%s keeps the feet planted (drift %.2f cm)"), *Name, MaxFootDrift),
                 MaxFootDrift < 7.);

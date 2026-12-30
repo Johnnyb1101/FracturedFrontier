@@ -94,6 +94,7 @@ private:
     FVector ImpactOrigin = FVector::ZeroVector;
     FVector PreviousTip = FVector::ZeroVector;
     FVector GripDirection = FVector::ForwardVector;
+    FVector GripEdge = FVector::ZeroVector;
     float GripWeight = 0.f;
     float SettleTime = 0.f;
     FVector PointRest = FVector::ZeroVector;
