@@ -164,6 +164,7 @@ bool FFFRollPlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("jump with Space alone"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Session.Player->GetCharacterMovement()->IsFalling()) { return false; }
+        TestEqual(TEXT("Reduced jump launch velocity"), Session.Player->GetCharacterMovement()->JumpZVelocity, 400.f);
         TestTrue(TEXT("Space alone raises the pawn"), Session.Player->GetActorLocation().Z > Run->Start.Z);
         TestTrue(TEXT("Jumping leaves exploration combat idle"), Combat.IsIdle());
         TestEqual(TEXT("A jump spends no stamina"), Combat.GetStamina(), Run->StaminaBefore);

@@ -131,7 +131,7 @@ void AFFRegionSession::BeginPlay()
         InputComponent->BindKey(Key, IE_Released, this, &ThisClass::PracticeKey).bExecuteWhenPaused = true;
     }
 #endif
-    for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::Q})
+    for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::MiddleMouseButton})
     {
         InputComponent->BindKey(Key, IE_Pressed, this, &ThisClass::CombatKey);
     }
@@ -306,6 +306,7 @@ void AFFRegionSession::HandleKey(FKey Key)
         CloseMenu();
         if (Mine->Start(IsNight()))
         {
+            Sword->SetVisibility(false);
             Camp->SetCacheInteraction(false);
             EncounterLife = Camp->Home.Life;
             FeedbackTime = 0.f;
@@ -371,12 +372,22 @@ void AFFRegionSession::HandleKey(FKey Key)
         const FText Error = Items.TryEquip(Items.GetRevision());
         if (Error.IsEmpty())
         {
+            bSwordDrawn = false;
             Notify(Items.IsEquipped() ? TEXT("Iron sword equipped") : TEXT("Iron sword returned to pack"));
             LogState(TEXT("Changed equipment"));
         }
         else
         {
             Notify(Error.ToString());
+        }
+    }
+    else if (Key == EKeys::R && !bAtForge && !OpenChest.IsValid() && !OpenAnchor.IsValid())
+    {
+        if (!Items.IsEquipped()) { Notify(TEXT("Equip a sword with G first")); }
+        else
+        {
+            bSwordDrawn = !bSwordDrawn;
+            Notify(bSwordDrawn ? TEXT("Sword drawn") : TEXT("Sword sheathed"));
         }
     }
     else if (Key == EKeys::V || Key == EKeys::R)
@@ -799,7 +810,14 @@ void AFFRegionSession::Refresh()
         View.Bearing += FString::Printf(TEXT("   ·   RMB+Space Roll   ·   Stamina %d"), FMath::FloorToInt(Mine->Stamina()));
     }
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
-    Sword->SetVisibility(State->GetInventory().IsEquipped() && !Mine->IsBusy());
+    const bool bEquipped = State->GetInventory().IsEquipped();
+    if (!bEquipped) { bSwordDrawn = false; }
+    Mine->RefreshExplorationSword(bSwordDrawn);
+    Sword->SetVisibility(bEquipped && !bSwordDrawn && !Mine->IsBusy());
+    if (bEquipped && View.Title.IsEmpty() && !Mine->IsFighting())
+    {
+        View.Bearing += bSwordDrawn ? TEXT("   /   R Sheathe") : TEXT("   /   R Draw");
+    }
     HUD->Display(View, State->GetInventory(), Camp->Home);
 }
 
@@ -901,7 +919,7 @@ bool AFFRegionSession::Save(bool bRecovery)
 
 void AFFRegionSession::Load(bool bRecovery)
 {
-    if (JourneySuspended()) { return; }
+    if (JourneySuspended() || Mine->IsBusy()) { return; }
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);
@@ -948,6 +966,7 @@ void AFFRegionSession::Load(bool bRecovery)
     VigorSeconds = Record.VigorSeconds;
     TonicSeconds = Record.TonicSeconds;
     UpdatePreparation();
+    bSwordDrawn = false;
     Mine->Reset(Record.Health);
     PendingCheckpoint.Reset();
     TransitionFrame = GFrameCounter;

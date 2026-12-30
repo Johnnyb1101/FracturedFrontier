@@ -184,7 +184,7 @@ bool FFFWorkshopPlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("first enemy attack"), [](AFFDuelArena& A) { return A.EnemyCombat->GetPhase() == EFFCombatPhase::Windup; });
     for (int32 Hit = 1; Hit <= 2; ++Hit)
     {
-        Press(EKeys::Q);
+        Press(EKeys::MiddleMouseButton);
         Wait(TEXT("equipped strike"), [this, Hit](AFFDuelArena& A)
         {
             if (!A.PlayerCombat->IsIdle() || A.State->GetProgression().GetSwordProficiency() != Hit * 2) { return false; }

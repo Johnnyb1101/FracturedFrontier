@@ -34,10 +34,12 @@ public:
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    bool CanUseExplorationSword() const;
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FFFPracticePlayTest;
+    friend class FFFExplorationCombatPlayTest;
     friend class FFFBossRecoveryTest;
     friend class FFFBossPlayTest;
     friend class FFFNightPlayTest;
@@ -107,6 +109,8 @@ private:
     float FeedbackTime = 0.f;
     float RefreshTime = 0.f;
     bool bRollRequested = false;
+    // Session-only readiness; equipping remains an inventory operation.
+    bool bSwordDrawn = false;
     bool bAtForge = false;
     bool bReady = false;
 

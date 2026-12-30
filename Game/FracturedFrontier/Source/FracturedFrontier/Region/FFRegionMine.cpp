@@ -1,6 +1,7 @@
 #include "Region/FFRegionSession.h"
 
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -25,12 +26,23 @@ void AFFRegionSession::RequestRoll()
     bRollRequested = !Mine->IsRolling() && TransitionFrame != GFrameCounter;
 }
 
+bool AFFRegionSession::CanUseExplorationSword() const
+{
+    return bReady && bSwordDrawn && !JourneySuspended() && !BossScene && !bBellPending
+        && TransitionFrame != GFrameCounter && !bBuilding && !bSpecialties && !bAtForge
+        && !OpenChest.IsValid() && !OpenAnchor.IsValid() && PC.IsValid() && !PC->IsPaused()
+        && State.IsValid() && State->HasAuthority() && State->GetInventory().IsEquipped();
+}
+
 void AFFRegionSession::CombatKey(FKey Key)
 {
-    if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()) { return; }
-    if (!Mine->IsFighting()) { return; }
+    if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()
+        || !PC.IsValid() || PC->IsPaused()) { return; }
     if (Key == EKeys::RightMouseButton) { Mine->Guard(true); }
-    else { Mine->Strike(Key == EKeys::Q); }
+    else if (Key == EKeys::LeftMouseButton || Key == EKeys::MiddleMouseButton)
+    {
+        Mine->Strike(Key == EKeys::MiddleMouseButton);
+    }
 }
 
 void AFFRegionSession::ReleaseGuard()
@@ -83,6 +95,7 @@ void AFFRegionSession::UpdateMine(float DeltaSeconds, bool bHadVigor)
         }
         return;
     }
+    const bool bEncounter = Mine->IsFighting();
     const bool bBoss = Mine->IsBoss();
     const EFFMineOutcome Outcome = Mine->Update(DeltaSeconds);
     if (bBoss)
@@ -112,7 +125,28 @@ void AFFRegionSession::UpdateMine(float DeltaSeconds, bool bHadVigor)
     switch (Outcome)
     {
     case EFFMineOutcome::Death:
-        Respawn(EncounterLife);
+        if (bEncounter)
+        {
+            Respawn(EncounterLife);
+            return;
+        }
+        // FindDrop only has bays in the two arenas. Preserve supplies instead of
+        // creating a distant encounter cache for a death elsewhere in the valley.
+        {
+            FVector Landing;
+            if (!FindLanding(true, Landing))
+            {
+                Landing = FVector(-625., 0., Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.15);
+            }
+            const bool bReturned = IsSafePosition(Landing)
+                && Player->TeleportTo(Landing, FRotator::ZeroRotator, false, true);
+            bSwordDrawn = false;
+            RockfallTime = VigorSeconds = TonicSeconds = 0.f;
+            UpdatePreparation();
+            Mine->Reset(Progress.MaxHealth());
+            StopAtLanding();
+            Notify(bReturned ? TEXT("Respawned   /   Supplies preserved") : TEXT("No safe return. Inventory preserved."));
+        }
         return;
     case EFFMineOutcome::Victory:
         Camp->Home.bMineCleared = true;
@@ -213,6 +247,7 @@ void AFFRegionSession::Travel()
 
 void AFFRegionSession::Respawn(int32 Life)
 {
+    bSwordDrawn = false;
     // Stage the inventory, death marker and landing together. A failed spawn cannot charge wear twice.
     FVector Drop, Landing;
     auto Home = Camp->Home;
@@ -292,7 +327,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
         View.Conditions = Mine->Cue();
         View.Hint.Reset();
         View.Title = Mine->IsNightFight() ? TEXT("WARDEN   /   Night") : TEXT("WARDEN   /   Day");
-        View.Actions = TEXT("[ Left click ]    Strike\n[ Q ]                 Heavy swing\n[ Right click ]  Block or parry\n[ RMB + Space ]  Roll");
+        View.Actions = TEXT("[ Left click ]    Strike\n[ Middle click ]  Heavy attack\n[ Right click ]  Block or parry\n[ RMB + Space ]  Roll");
         View.Detail = TEXT("Block just before the hit to parry. Strike while the Warden recovers.");
         View.Footer = TEXT("Leave the chamber to retreat");
         return;
@@ -301,7 +336,7 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
     {
         View.Conditions = P.X > 6420. && FMath::Abs(P.Y) < 380. ? TEXT("Danger   /   Lethal rockfall past red line")
             : Home.bFieldActive ? TEXT("Mine anchor active   /   Locker at post") : Home.bMineCleared ? TEXT("Mine gallery   /   Look for the teal post") : TEXT("Mine gallery   /   Gold ring marks challenge");
-        if (!bSpecialties && !Mine->IsRolling() && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
+        if (!bSpecialties && !Mine->IsBusy() && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
     }
     if (!OpenAnchor.IsValid()) { return; }
 

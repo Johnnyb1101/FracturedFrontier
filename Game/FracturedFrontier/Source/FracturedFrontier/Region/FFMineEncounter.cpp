@@ -11,6 +11,7 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/FFPlayerState.h"
+#include "Region/FFRegionSession.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -213,11 +214,9 @@ bool UFFMineEncounter::StartFight(bool bNight, bool bBoss)
     EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
     ShowCombat(*Enemy.Get(), EnemyCombat, true);
 
-    auto* PlayerMovement = Player->GetCharacterMovement();
-    bOrientPlayerToMovement = PlayerMovement->bOrientRotationToMovement;
-    PlayerMovement->bOrientRotationToMovement = false;
-    SavedCameraResponse = Player->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
-    PlayerPresentation = ShowCombat(*Player.Get(), PlayerCombat, false);
+    SetCombatFacing(true);
+    FollowUp = EFollowUp::None;
+    EnsurePlayerPresentation();
     const auto& Inventory = GetCombatInventory();
     PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
     PlayerCombat->ResetCombat(PlayerCombat->GetHealth());
@@ -277,14 +276,62 @@ bool UFFMineEncounter::CanControlFight() const
         && IsValid(PlayerCombat) && IsValid(EnemyCombat);
 }
 
+bool UFFMineEncounter::IsBusy() const
+{
+    return bFighting || PendingOutcome != EFFMineOutcome::None || FollowUp != EFollowUp::None
+        || (IsValid(PlayerCombat) && !PlayerCombat->IsIdle());
+}
+
+bool UFFMineEncounter::CanUseSword() const
+{
+    if (bFighting) { return CanControlFight() && !AwaitingTransition(); }
+    const auto* Session = Cast<AFFRegionSession>(GetOwner());
+    return Session && Session->CanUseExplorationSword() && PendingOutcome == EFFMineOutcome::None
+        && Player.IsValid() && Player->IsPlayerControlled() && !Player->IsMoveInputIgnored()
+        && Player->GetCharacterMovement()->IsMovingOnGround() && IsValid(PlayerCombat) && PlayerCombat->IsAlive();
+}
+
+void UFFMineEncounter::SetCombatFacing(bool bEnabled)
+{
+    if (!Player.IsValid() || bEnabled == SavedMovementFacing.IsSet()) { return; }
+    auto* Movement = Player->GetCharacterMovement();
+    if (bEnabled)
+    {
+        SavedMovementFacing = bool(Movement->bOrientRotationToMovement);
+        Movement->bOrientRotationToMovement = false;
+    }
+    else
+    {
+        Movement->bOrientRotationToMovement = SavedMovementFacing.GetValue();
+        SavedMovementFacing.Reset();
+    }
+}
+
+void UFFMineEncounter::FaceSwordDirection()
+{
+    if (bFighting) { FaceOpponent(); }
+    else { Player->SetActorRotation(FRotator(0., Player->GetControlRotation().Yaw, 0.)); }
+}
+
+void UFFMineEncounter::StartStrike(bool bHeavy, bool bLink)
+{
+    // The combat clock samples the owner's forward vector when it accepts a cut.
+    // A refused link must leave the previous cut facing its original direction.
+    const FRotator Previous = Player->GetActorRotation();
+    FaceSwordDirection();
+    const bool bStarted = bLink ? PlayerCombat->TryLightLink() : PlayerCombat->TryAttack(bHeavy);
+    if (bStarted) { SetCombatFacing(true); }
+    else if (!bFighting) { Player->SetActorRotation(Previous); }
+}
+
 void UFFMineEncounter::Strike(bool bHeavy)
 {
-    if (!CanControlFight() || AwaitingTransition()) { return; }
+    if (!CanUseSword()) { return; }
     if (PlayerCombat->IsIdle())
     {
         FollowUp = EFollowUp::None;
-        FaceOpponent();
-        PlayerCombat->TryAttack(bHeavy);
+        if (!bFighting) { RefreshExplorationSword(true); }
+        StartStrike(bHeavy, false);
         return;
     }
 
@@ -304,8 +351,8 @@ void UFFMineEncounter::CancelFollowUpForDefense()
 void UFFMineEncounter::UpdateFollowUp(float DeltaSeconds)
 {
     if (FollowUp == EFollowUp::None) { return; }
-    if (DeltaSeconds > FollowUpWindow || !Player->IsPlayerControlled() || Player->IsMoveInputIgnored()
-        || !Player->GetCharacterMovement()->IsMovingOnGround() || !EnemyCombat->IsAlive())
+    if (DeltaSeconds > FollowUpWindow || !CanUseSword() || !Player->IsPlayerControlled() || Player->IsMoveInputIgnored()
+        || !Player->GetCharacterMovement()->IsMovingOnGround() || (bFighting && !EnemyCombat->IsAlive()))
     {
         FollowUp = EFollowUp::None;
         return;
@@ -315,8 +362,7 @@ void UFFMineEncounter::UpdateFollowUp(float DeltaSeconds)
     {
         if (bHeavy || !PlayerCombat->IsLightLinkReady()) { return; }
         FollowUp = EFollowUp::None;
-        FaceOpponent();
-        PlayerCombat->TryLightLink();
+        StartStrike(false, true);
         return;
     }
 
@@ -333,9 +379,12 @@ void UFFMineEncounter::Guard(bool bHeld)
         return;
     }
     CancelFollowUpForDefense();
-    if (CanControlFight() && PlayerCombat->StartGuard())
+    if (!CanUseSword()) { return; }
+    if (!bFighting) { RefreshExplorationSword(true); }
+    if (PlayerCombat->StartGuard())
     {
-        FaceOpponent();
+        SetCombatFacing(true);
+        FaceSwordDirection();
     }
 }
 
@@ -400,17 +449,18 @@ void UFFMineEncounter::UpdateOpponent(float DeltaSeconds)
 
 void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender, EFFCombatResult Result)
 {
-    if (!bFighting || PendingOutcome != EFFMineOutcome::None || !State.IsValid())
+    if (PendingOutcome != EFFMineOutcome::None || !State.IsValid())
     {
         return;
     }
 
-    if (Attacker == PlayerCombat && Defender == EnemyCombat
+    if (Attacker == PlayerCombat
         && (Result == EFFCombatResult::Hit || Result == EFFCombatResult::Killed))
     {
         auto& Inventory = EditCombatInventory();
         Inventory.WearSword();
         PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
+        if (!bFighting || Defender != EnemyCombat) { return; }
         if (AwaitingTransition() && Enemy.IsValid())
         {
             Enemy->ConsumeMovementInputVector();
@@ -421,7 +471,7 @@ void UFFMineEncounter::OnCombatResult(UFFCombatComponent* Attacker, UFFCombatCom
             PendingOutcome = EFFMineOutcome::Victory;
         }
     }
-    else if (Attacker == EnemyCombat && Defender == PlayerCombat && Result == EFFCombatResult::Killed)
+    else if (Defender == PlayerCombat && Result == EFFCombatResult::Killed)
     {
         PendingOutcome = EFFMineOutcome::Death;
         // The session respawns this pawn. Keep its mesh attached while the result is queued.
@@ -444,6 +494,7 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
     }
     if (!bFighting)
     {
+        if (Player.IsValid() && IsValid(PlayerCombat)) { UpdatePlayer(DeltaSeconds); }
         if (CorpseTime > 0.f)
         {
             CorpseTime -= DeltaSeconds;
@@ -477,25 +528,31 @@ EFFMineOutcome UFFMineEncounter::Update(float DeltaSeconds)
             }
         }
     }
+    UpdatePlayer(DeltaSeconds);
+    UpdateOpponent(DeltaSeconds);
+    return EFFMineOutcome::None;
+}
+
+void UFFMineEncounter::UpdatePlayer(float DeltaSeconds)
+{
     if (IsRolling())
     {
         const auto* PC = Cast<APlayerController>(Player->GetController());
-        const bool bHeld = PC && PC->IsInputKeyDown(EKeys::RightMouseButton);
+        const bool bHeld = PC && PC->IsInputKeyDown(EKeys::RightMouseButton) && CanUseSword();
         PlayerCombat->SetRollGuardHeld(bHeld);
         if (bHeld) { CancelFollowUpForDefense(); }
     }
     UpdateFollowUp(DeltaSeconds);
-    UpdateOpponent(DeltaSeconds);
-    if (PlayerCombat->IsIdle() || PlayerCombat->IsGuarding())
+    SetCombatFacing(bFighting || PlayerCombat->IsAttacking() || PlayerCombat->IsGuarding());
+    if ((bFighting && PlayerCombat->IsIdle()) || PlayerCombat->IsGuarding())
     {
-        FaceOpponent();
+        FaceSwordDirection();
     }
     else if (!PlayerCombat->AllowsMovement())
     {
         Player->ConsumeMovementInputVector();
         Player->StopJumping();
     }
-    return EFFMineOutcome::None;
 }
 
 void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
@@ -507,7 +564,7 @@ void UFFMineEncounter::Finish(EFFMineOutcome Outcome)
     if (Player.IsValid())
     {
         auto* Movement = Player->GetCharacterMovement();
-        Movement->bOrientRotationToMovement = bOrientPlayerToMovement;
+        SetCombatFacing(false);
         if (Outcome == EFFMineOutcome::Death)
         {
             Movement->DisableMovement();
@@ -558,12 +615,40 @@ void UFFMineEncounter::ClearPlayerPresentation()
     }
 }
 
+void UFFMineEncounter::EnsurePlayerPresentation()
+{
+    if (IsValid(PlayerPresentation) || !Player.IsValid() || !IsValid(PlayerCombat)) { return; }
+    SavedCameraResponse = Player->GetMesh()->GetCollisionResponseToChannel(ECC_Camera);
+    PlayerPresentation = ShowCombat(*Player.Get(), PlayerCombat, false);
+}
+
+void UFFMineEncounter::RefreshExplorationSword(bool bDrawn)
+{
+    // Fight and roll presentation own their current clip. Do not replace either
+    // during a committed action or borrow the practice inventory for exploration.
+    if (IsBusy() || !Player.IsValid() || !State.IsValid() || !IsValid(PlayerCombat)) { return; }
+    const FFFInventory& Inventory = State->GetInventory();
+    PlayerCombat->SetDamageBonus(Inventory.GetDamageBonus());
+    if (bDrawn && Inventory.IsEquipped())
+    {
+        EnsurePlayerPresentation();
+        if (IsValid(PlayerPresentation)) { PlayerPresentation->SetPlayerSwordQuality(Inventory.GetQuality()); }
+    }
+    else
+    {
+        ClearPlayerPresentation();
+    }
+}
+
 void UFFMineEncounter::Reset(float NewHealth)
 {
+    FollowUp = EFollowUp::None;
+    SetCombatFacing(false);
     if (bFighting)
     {
         Finish(EFFMineOutcome::Retreat);
     }
+    ClearPlayerPresentation();
     ClearEnemy();
     PendingOutcome = EFFMineOutcome::None;
     if (IsValid(PlayerCombat)) { PlayerCombat->ResetCombat(NewHealth); }

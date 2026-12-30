@@ -17,7 +17,7 @@ enum class EFFCombatResult : uint8;
 
 enum class EFFMineOutcome : uint8 { None, Victory, Death, Retreat };
 
-/** Controls the gallery and bell court duels. The region session applies their outcomes. */
+/** Owns regional combat, including sword use between the gallery and bell court duels. */
 UCLASS()
 class UFFMineEncounter : public UActorComponent
 {
@@ -28,6 +28,7 @@ public:
     void Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFPlayerState& LocalState);
     void SetPreparation(float ExtraStamina, float ExtraHealth, bool bVigor);
     const FFFInventory& GetCombatInventory() const;
+    void RefreshExplorationSword(bool bDrawn);
 #if UE_BUILD_DEVELOPMENT
     bool EquipPracticeSword(int32 Quality);
     void EquipPracticeBuckler(bool bEquipped);
@@ -49,7 +50,7 @@ public:
     void Guard(bool bHeld);
     bool Dodge();
     bool IsRolling() const;
-    bool IsBusy() const { return bFighting || IsRolling(); }
+    bool IsBusy() const;
     bool IsFighting() const { return bFighting; }
     bool IsNightFight() const { return bFighting && bNightFight; }
     void Reset(float Health = 100.f);
@@ -74,12 +75,18 @@ private:
     void UpdateFollowUp(float DeltaSeconds);
     bool StartFight(bool bNight, bool bBoss);
     bool CanControlFight() const;
+    bool CanUseSword() const;
+    void StartStrike(bool bHeavy, bool bLink);
+    void FaceSwordDirection();
+    void SetCombatFacing(bool bEnabled);
+    void UpdatePlayer(float DeltaSeconds);
     void UpdateOpponent(float DeltaSeconds);
     void FaceOpponent();
     void OnCombatResult(UFFCombatComponent* Attacker, UFFCombatComponent* Defender, EFFCombatResult Result);
     void Finish(EFFMineOutcome Outcome);
     void ClearEnemy();
     void ClearPlayerPresentation();
+    void EnsurePlayerPresentation();
 
     UPROPERTY()
     TSubclassOf<ACharacter> OpponentClass;
@@ -109,7 +116,7 @@ private:
     bool bBossFight = false;
     FFBellCourt::FShock Shock;
     bool bPlayerMovementDisabled = false;
-    bool bOrientPlayerToMovement = true;
+    TOptional<bool> SavedMovementFacing;
     float NextAttack = 0.f;
     float CorpseTime = 0.f;
     int32 AttackCount = 0;

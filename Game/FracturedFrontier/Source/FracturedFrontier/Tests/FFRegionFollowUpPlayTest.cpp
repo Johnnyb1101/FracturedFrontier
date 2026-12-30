@@ -154,11 +154,11 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
     const FScenario Scenarios[] = {
         {TEXT("Early heavy during light recovery"), {}, {}, false, true},
         {TEXT("Buffered light during light recovery"), {}, EKeys::LeftMouseButton, false, true},
-        {TEXT("Late heavy during light recovery"), {}, EKeys::Q},
+        {TEXT("Late heavy during light recovery"), {}, EKeys::MiddleMouseButton},
         {TEXT("Late light during roll recovery"), {}, EKeys::LeftMouseButton, true},
         {TEXT("Later light replaces heavy"), EKeys::LeftMouseButton, EKeys::LeftMouseButton},
         {TEXT("Guard clears heavy"), EKeys::RightMouseButton, {}},
-        {TEXT("C leaves queued heavy intact"), EKeys::C, EKeys::Q},
+        {TEXT("C leaves queued heavy intact"), EKeys::C, EKeys::MiddleMouseButton},
         {TEXT("RMB and Space clear heavy during attack recovery"), EKeys::SpaceBar, {}},
         {TEXT("Guard clears light during roll recovery"), EKeys::RightMouseButton, {}, true},
         {TEXT("RMB and Space clear light without repeating roll"), EKeys::SpaceBar, {}, true},
@@ -169,7 +169,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
         Challenge();
         const FKey OpeningKey = Scenario.bRoll ? EKeys::SpaceBar : EKeys::LeftMouseButton;
         const bool bBufferedLight = Scenario.bEarly && Scenario.ExpectedFollowUp == EKeys::LeftMouseButton;
-        const FKey FollowUpKey = bBufferedLight || (Scenario.bRoll && !Scenario.bRetreat) ? EKeys::LeftMouseButton : EKeys::Q;
+        const FKey FollowUpKey = bBufferedLight || (Scenario.bRoll && !Scenario.bRetreat) ? EKeys::LeftMouseButton : EKeys::MiddleMouseButton;
         Wait(Scenario.Name + TEXT(" position"), [PositionPlayer](AFFRegionSession& Session, auto&)
         {
             const FVector Warden = Session.Mine->EnemyLocation();
@@ -298,7 +298,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 {
                     return false;
                 }
-                const bool bHeavy = Scenario.ExpectedFollowUp == EKeys::Q;
+                const bool bHeavy = Scenario.ExpectedFollowUp == EKeys::MiddleMouseButton;
                 if (!TestTrue(Scenario.Name + TEXT(" starts the chosen attack"),
                     Combat.IsAttacking() && Combat.IsHeavyAttack() == bHeavy))
                 {
@@ -388,7 +388,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
     {
         if (Run->Session.IsValid() && Run->Session->PC.IsValid())
         {
-            for (const FKey& Key : {EKeys::F, EKeys::W, EKeys::C, EKeys::Q, EKeys::SpaceBar,
+            for (const FKey& Key : {EKeys::F, EKeys::W, EKeys::C, EKeys::MiddleMouseButton, EKeys::SpaceBar,
                 EKeys::LeftMouseButton, EKeys::RightMouseButton})
             {
                 SendKey(*Run->Session.Get(), Key, IE_Released);

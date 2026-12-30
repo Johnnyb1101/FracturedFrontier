@@ -98,7 +98,7 @@ void AFFDuelArena::BeginPlay()
     auto* Input = CastChecked<UEnhancedInputComponent>(InputComponent);
     Input->BindAction(ChallengeAction, ETriggerEvent::Started, this, &ThisClass::Challenge);
     Input->BindAction(LightStrikeAction, ETriggerEvent::Started, this, &ThisClass::Strike, false);
-    Input->BindAction(HeavyStrikeAction, ETriggerEvent::Started, this, &ThisClass::Strike, true);
+    InputComponent->BindKey(EKeys::MiddleMouseButton, IE_Pressed, this, &ThisClass::HeavyStrike);
     Input->BindAction(GuardAction, ETriggerEvent::Started, this, &ThisClass::Guard);
     Input->BindAction(GuardAction, ETriggerEvent::Completed, this, &ThisClass::ReleaseGuard);
     Input->BindAction(GuardAction, ETriggerEvent::Canceled, this, &ThisClass::ReleaseGuard);

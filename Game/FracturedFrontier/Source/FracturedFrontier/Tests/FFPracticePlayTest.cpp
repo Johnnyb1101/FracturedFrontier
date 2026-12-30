@@ -4,6 +4,7 @@
 #include "Combat/FFDuelPresentation.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -113,6 +114,13 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         Session.PC->SetControlRotation(FRotator(0., 72., 0.));
         return true;
     });
+    Press(EKeys::R);
+    Wait(TEXT("refuse drawing without equipment"), [this](AFFRegionSession& Session, auto&)
+    {
+        TestFalse(TEXT("An unequipped sword cannot be drawn"), Session.bSwordDrawn);
+        TestNull(TEXT("No hand presentation without equipment"), Session.Player->FindComponentByClass<UFFDuelPresentation>());
+        return true;
+    });
     Wait(TEXT("record a checkpoint for a journey which has cleared the court"),
         [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
@@ -155,8 +163,100 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         return true;
     });
 
+    Press(EKeys::R);
+    Wait(TEXT("draw equipped journey sword"), [this, Run](AFFRegionSession& Session, auto&)
+    {
+        auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        if (!Session.bSwordDrawn || !Visual || Session.Sword->IsVisible()) { return false; }
+        TestTrue(TEXT("Drawing does not change the inventory"), Session.State->GetInventory() == Run->JourneyItems);
+        TestFalse(TEXT("Exploration carries no practice buckler"), Visual->HasPlayerBuckler());
+        TArray<UFFDuelPresentation*> Presentations;
+        Session.Player->GetComponents(Presentations);
+        TestEqual(TEXT("Exactly one hand presentation"), Presentations.Num(), 1);
+        return true;
+    });
+    Press(EKeys::R);
+    Wait(TEXT("sheathe equipped journey sword"), [this, Run](AFFRegionSession& Session, auto&)
+    {
+        if (Session.bSwordDrawn || !Session.Sword->IsVisible()) { return false; }
+        TestNull(TEXT("Sheathing removes hand presentation"), Session.Player->FindComponentByClass<UFFDuelPresentation>());
+        TestTrue(TEXT("Sheathing does not unequip the sword"), Session.State->GetInventory() == Run->JourneyItems);
+        return true;
+    });
+    Press(EKeys::R);
+    Wait(TEXT("redraw before practice"), [](AFFRegionSession& Session, auto&)
+    {
+        return Session.bSwordDrawn && Session.Player->FindComponentByClass<UFFDuelPresentation>() && !Session.Sword->IsVisible();
+    });
+    // Exercise the evaluated character, not just the source pose. Walk/run
+    // with the journey sword in a safe area before entering practice.
+    struct FTravelProbe
+    {
+        FTransform Start;
+        double SampleStart = -1.;
+        double LeanSum = 0.;
+        int32 Samples = 0;
+        double RunLean = 0.;
+        double SprintLean = 0.;
+    };
+    const auto Travel = MakeShared<FTravelProbe>();
+    Wait(TEXT("begin drawn sword travel"), [Travel](AFFRegionSession& Session, auto&)
+    {
+        if (!Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
+        Travel->Start = Session.Player->GetActorTransform();
+        auto* Mesh = Session.Player->GetMesh();
+        Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+        Mesh->bEnableUpdateRateOptimizations = false;
+        Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W, IE_Pressed, 1.f));
+        return true;
+    });
+    for (const bool bSprint : {false, true})
+    {
+        Wait(bSprint ? TEXT("sample actual drawn sprint") : TEXT("sample actual drawn run"),
+            [this, Travel, bSprint](AFFRegionSession& Session, auto&)
+        {
+            const FVector Velocity = Session.Player->GetVelocity();
+            if (Velocity.Size2D() < (bSprint ? 700. : 450.)
+                || FVector::DotProduct(Velocity.GetSafeNormal2D(), Session.Player->GetActorForwardVector()) < .96)
+            {
+                return false;
+            }
+            const auto* Mesh = Session.Player->GetMesh();
+            const FVector Spine = Mesh->GetSocketTransform(TEXT("spine_04"), RTS_Component).GetLocation()
+                - Mesh->GetSocketTransform(TEXT("pelvis"), RTS_Component).GetLocation();
+            const double Lean = FMath::RadiansToDegrees(FMath::Atan2(Spine.Y, Spine.Z));
+            const double Now = Session.GetWorld()->GetTimeSeconds();
+            if (Travel->SampleStart < 0.) { Travel->SampleStart = Now; }
+            Travel->LeanSum += Lean;
+            ++Travel->Samples;
+            if (Now - Travel->SampleStart < .45) { return false; }
+            const double Average = Travel->LeanSum / Travel->Samples;
+            if (bSprint) { Travel->SprintLean = Average; }
+            else
+            {
+                Travel->RunLean = Average;
+                Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift, IE_Pressed, 1.f));
+            }
+            Travel->SampleStart = -1.;
+            Travel->LeanSum = 0.;
+            Travel->Samples = 0;
+            return true;
+        });
+    }
+    Wait(TEXT("check actual forward lean and settle"), [this, Travel](AFFRegionSession& Session, auto&)
+    {
+        Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W, IE_Released, 0.f));
+        Session.PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift, IE_Released, 0.f));
+        AddInfo(FString::Printf(TEXT("Drawn travel live pelvis to chest lean: run %.2f deg, sprint %.2f deg"),
+            Travel->RunLean, Travel->SprintLean));
+        TestTrue(TEXT("Actual running torso leans forward"), Travel->RunLean > 2.);
+        TestTrue(TEXT("Actual sprint leans farther forward than running"), Travel->SprintLean > Travel->RunLean + 1.);
+        Session.Player->GetCharacterMovement()->StopMovementImmediately();
+        Session.Player->SetActorTransform(Travel->Start, false, nullptr, ETeleportType::TeleportPhysics);
+        return true;
+    });
     Press(EKeys::M);
-    Wait(TEXT("open practice from the trail"), [this, Run](AFFRegionSession& Session, auto&)
+    Wait(TEXT("open practice from the trail"), [this, Run](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (!Session.bPracticeMenu) { return false; }
         TestFalse(TEXT("Opening the menu starts no fight"), Session.Mine->IsFighting());
@@ -164,6 +264,7 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("The practice menu defaults to the buckler"), Session.bPracticeBuckler);
         Run->JourneyPosition = Session.Player->GetActorLocation();
         Run->JourneyClock = Session.Camp->Home.ClockSeconds;
+        Run->JourneyStamina = Combat.GetStamina();
         return true;
     });
     for (const int32 Quality : {2, 0, 1})
@@ -435,6 +536,9 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
     Wait(TEXT("return to the original journey"), [this, Run, SameProgress](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
         if (Session.bPracticeMenu || Session.bPracticing) { return false; }
+        auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
+        TestTrue(TEXT("Practice restores the drawn journey sword"), Session.bSwordDrawn && Visual && !Session.Sword->IsVisible());
+        TestTrue(TEXT("The restored presentation has no practice buckler"), Visual && !Visual->HasPlayerBuckler());
         TestEqual(TEXT("No practice buckler leaks into the journey"),
             Session.Player->GetComponentsByTag(USceneComponent::StaticClass(), TEXT("FFPracticeBuckler")).Num(), 0);
         TestTrue(TEXT("Leaving practice restores the trail position"),
@@ -464,6 +568,16 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
                 && Saved.Home.ClockSeconds == Run->Checkpoint.Home.ClockSeconds && Saved.Inventory == Run->Checkpoint.Inventory
                 && SameProgress(Saved.Progress, Run->Checkpoint.Progress));
         }
+        return true;
+    });
+
+    Press(EKeys::G);
+    Wait(TEXT("unequip a drawn sword"), [this](AFFRegionSession& Session, auto&)
+    {
+        if (Session.State->GetInventory().IsEquipped()) { return false; }
+        TestFalse(TEXT("Unequipping resets readiness"), Session.bSwordDrawn);
+        TestFalse(TEXT("Unequipping hides the back sword"), Session.Sword->IsVisible());
+        TestNull(TEXT("Unequipping clears the hand sword"), Session.Player->FindComponentByClass<UFFDuelPresentation>());
         return true;
     });
 
