@@ -18,6 +18,8 @@ struct FFFSwordStrike
 namespace
 {
     constexpr FFFSwordStrike PlayerLight{.18f, .14f, .32f, 24.f, 22.f};
+    // 170 ms of follow-through plus the next 180 ms draw between active swings.
+    constexpr float LightLinkRecovery = .17f;
     constexpr FFFSwordStrike PlayerHeavy{.46f, .20f, .48f, 44.f, 38.f};
     constexpr FFFSwordStrike EnemyLight{.70f, .20f, .56f, 18.f, 16.f};
     constexpr FFFSwordStrike EnemyHeavy{1.05f, .26f, .74f, 31.f, 28.f};
@@ -228,11 +230,20 @@ float UFFCombatComponent::GetRecoveryRemaining() const
     return Phase == EFFCombatPhase::Recovery ? FMath::Max(0.f, PhaseDuration - PhaseTime) : 0.f;
 }
 
-bool UFFCombatComponent::CanStart(float Cost, bool bAllowGuard) const
+float UFFCombatComponent::GetFollowUpDelay(bool bHeavy) const
+{
+    if (!bHeavy && Phase == EFFCombatPhase::Recovery &&
+        (GetLightCut() == EFFLightCut::Opening || GetLightCut() == EFFLightCut::Reverse))
+    {
+        return FMath::Max(0.f, LightLinkRecovery - PhaseTime);
+    }
+    return GetRecoveryRemaining();
+}
+
+bool UFFCombatComponent::CanSpend(float Cost) const
 {
     const ACharacter* Character = Cast<ACharacter>(GetOwner());
-    return (IsIdle() || (bAllowGuard && IsGuarding())) && Stamina >= Cost
-        && IsValid(Character) && Character->HasAuthority()
+    return Stamina >= Cost && IsValid(Character) && Character->HasAuthority()
         && !Character->GetCharacterMovement()->IsFalling();
 }
 
@@ -261,13 +272,29 @@ EFFLightCut UFFCombatComponent::GetContinuableLightCut() const
 
 bool UFFCombatComponent::TryAttack(bool bHeavy)
 {
+    return IsIdle() && StartAttack(bHeavy, GetContinuableLightCut());
+}
+
+bool UFFCombatComponent::IsLightLinkReady() const
+{
+    return Phase == EFFCombatPhase::Recovery && (GetLightCut() == EFFLightCut::Opening
+        || GetLightCut() == EFFLightCut::Reverse) && PhaseTime + PhaseClockTolerance >= LightLinkRecovery;
+}
+
+bool UFFCombatComponent::TryLightLink()
+{
+    return IsLightLinkReady() && StartAttack(false, LightCut);
+}
+
+bool UFFCombatComponent::StartAttack(bool bHeavy, EFFLightCut Previous)
+{
     const FFFSwordStrike& Attack = Strike(bHeavy);
-    if (!CanStart(Attack.Cost))
+    if (!CanSpend(Attack.Cost))
     {
         return false;
     }
-    // Buffered and fresh presses meet here after recovery. Never advance on a rejected input.
-    const EFFLightCut Previous = GetContinuableLightCut();
+    // Preserve the point of departure for the animation before the phase changes.
+    LightLinkFraction = FMath::Clamp(GetRecoveryRemaining() / (PlayerLight.Recovery - LightLinkRecovery), 0.f, 1.f);
     Spend(Attack.Cost);
     bHeavyAttack = bHeavy;
     SwingForward = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
@@ -283,7 +310,7 @@ bool UFFCombatComponent::TryAttack(bool bHeavy)
 
 bool UFFCombatComponent::StartGuard()
 {
-    if (!CanStart(GuardCost))
+    if (!IsIdle() || !CanSpend(GuardCost))
     {
         return false;
     }
@@ -317,7 +344,7 @@ bool UFFCombatComponent::TryDodge(FVector WorldDirection)
 {
     // Only a fresh guard paid an opening cost to credit toward this roll.
     const float Cost = bPaidGuard ? DodgeCost - GuardCost : DodgeCost;
-    if (!CanStart(Cost, true) || WorldDirection.ContainsNaN())
+    if ((!IsIdle() && !IsGuarding()) || !CanSpend(Cost) || WorldDirection.ContainsNaN())
     {
         return false;
     }

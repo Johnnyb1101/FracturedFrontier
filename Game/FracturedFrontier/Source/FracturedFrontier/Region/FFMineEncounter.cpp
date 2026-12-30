@@ -277,8 +277,8 @@ void UFFMineEncounter::Strike(bool bHeavy)
         return;
     }
 
-    const float Remaining = PlayerCombat->GetRecoveryRemaining();
-    if (DefenseFrame != GFrameCounter && Remaining > 0.f && Remaining <= FollowUpWindow + RecoveryTolerance)
+    if (DefenseFrame != GFrameCounter && PlayerCombat->GetPhase() == EFFCombatPhase::Recovery
+        && PlayerCombat->GetFollowUpDelay(bHeavy) <= FollowUpWindow + RecoveryTolerance)
     {
         FollowUp = bHeavy ? EFollowUp::Heavy : EFollowUp::Light;
     }
@@ -299,10 +299,17 @@ void UFFMineEncounter::UpdateFollowUp(float DeltaSeconds)
         FollowUp = EFollowUp::None;
         return;
     }
-    if (PlayerCombat->GetPhase() == EFFCombatPhase::Recovery) { return; }
-
-    // Spend once through the normal attack path. Never wait for stamina or a stagger to end.
     const bool bHeavy = FollowUp == EFollowUp::Heavy;
+    if (PlayerCombat->GetPhase() == EFFCombatPhase::Recovery)
+    {
+        if (bHeavy || !PlayerCombat->IsLightLinkReady()) { return; }
+        FollowUp = EFollowUp::None;
+        FaceOpponent();
+        PlayerCombat->TryLightLink();
+        return;
+    }
+
+    // Never wait for stamina or a stagger to end.
     FollowUp = EFollowUp::None;
     if (PlayerCombat->IsIdleAfterRecovery()) { Strike(bHeavy); }
 }

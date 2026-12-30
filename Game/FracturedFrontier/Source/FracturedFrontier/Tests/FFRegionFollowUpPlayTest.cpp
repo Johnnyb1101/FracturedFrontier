@@ -33,6 +33,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
         FDelegateHandle ContactHandle;
         double OpeningAt = 0.;
         double PressAt = 0.;
+        double LaterPressAt = 0.;
         double RecoveryEndsAt = 0.;
         double SettledAt = -1.;
         float OpeningStamina = 0.f;
@@ -152,6 +153,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
     };
     const FScenario Scenarios[] = {
         {TEXT("Early heavy during light recovery"), {}, {}, false, true},
+        {TEXT("Buffered light during light recovery"), {}, EKeys::LeftMouseButton, false, true},
         {TEXT("Late heavy during light recovery"), {}, EKeys::Q},
         {TEXT("Late light during roll recovery"), {}, EKeys::LeftMouseButton, true},
         {TEXT("Later light replaces heavy"), EKeys::LeftMouseButton, EKeys::LeftMouseButton},
@@ -166,7 +168,8 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
     {
         Challenge();
         const FKey OpeningKey = Scenario.bRoll ? EKeys::SpaceBar : EKeys::LeftMouseButton;
-        const FKey FollowUpKey = Scenario.bRoll && !Scenario.bRetreat ? EKeys::LeftMouseButton : EKeys::Q;
+        const bool bBufferedLight = Scenario.bEarly && Scenario.ExpectedFollowUp == EKeys::LeftMouseButton;
+        const FKey FollowUpKey = bBufferedLight || (Scenario.bRoll && !Scenario.bRetreat) ? EKeys::LeftMouseButton : EKeys::Q;
         Wait(Scenario.Name + TEXT(" position"), [PositionPlayer](AFFRegionSession& Session, auto&)
         {
             const FVector Warden = Session.Mine->EnemyLocation();
@@ -227,11 +230,11 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 return true;
             });
         }
-        Wait(Scenario.Name + TEXT(" press the follow-up"), [this, Run, Scenario, FollowUpKey, SendKey](
+        Wait(Scenario.Name + TEXT(" press the follow-up"), [this, Run, Scenario, FollowUpKey, bBufferedLight, SendKey](
             AFFRegionSession& Session, UFFCombatComponent& Combat)
         {
             const float Remaining = Combat.GetRecoveryRemaining();
-            const float Target = Scenario.bEarly ? .195f : .095f;
+            const float Target = bBufferedLight ? .225f : (Scenario.bEarly ? .195f : .095f);
             if (Remaining <= 0.f || Remaining > Target) { return false; }
             if (Scenario.bEarly && Remaining <= .100f)
             {
@@ -241,6 +244,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
             }
             TestEqual(Scenario.Name + TEXT(" opening hit count"), Run->Hits, Scenario.bRoll ? 0 : 1);
             Run->PressAt = Session.GetWorld()->GetTimeSeconds();
+            Run->LaterPressAt = Run->PressAt;
             Run->RecoveryEndsAt = Run->PressAt + Remaining;
             AddInfo(FString::Printf(TEXT("%s: %s pressed at %.0f ms with %.0f ms of recovery left, %.1f stamina, hit count %d"),
                 *Scenario.Name, *FollowUpKey.ToString(), (Run->PressAt - Run->OpeningAt) * 1000.,
@@ -263,6 +267,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 }
                 TestEqual(Scenario.Name + TEXT(" spends nothing on a pending attack"),
                     Combat.GetStamina(), Run->OpeningStamina);
+                Run->LaterPressAt = Session.GetWorld()->GetTimeSeconds();
                 if (Scenario.bRetreat) { PositionPlayer(Session, RetreatPoint); }
                 else { SendKey(Session, Scenario.LaterKey, IE_Pressed); }
                 return true;
@@ -272,13 +277,15 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
             AFFRegionSession& Session, UFFCombatComponent& Combat)
         {
             const double Now = Session.GetWorld()->GetTimeSeconds();
+            const bool bLinksLight = !Scenario.bRoll && Scenario.ExpectedFollowUp == EKeys::LeftMouseButton;
+            const bool bLinked = bLinksLight && Combat.GetLightCut() == EFFLightCut::Reverse;
             if (Scenario.LaterKey == EKeys::SpaceBar)
             {
                 TestTrue(Scenario.Name + TEXT(" keeps the pawn grounded"),
                     Session.Player->GetCharacterMovement()->IsMovingOnGround());
                 TestFalse(Scenario.Name + TEXT(" starts no roll during recovery"), Combat.IsDodging());
             }
-            if (!Run->bFollowUpStarted && Combat.GetRecoveryRemaining() > 0.f)
+            if (!Run->bFollowUpStarted && !bLinked && Combat.GetRecoveryRemaining() > 0.f)
             {
                 TestEqual(Scenario.Name + TEXT(" keeps the opening recovery committed"),
                     Combat.GetStamina(), Run->OpeningStamina);
@@ -298,7 +305,23 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                     Run->bFailed = true;
                     return true;
                 }
-                TestTrue(Scenario.Name + TEXT(" waits until recovery ends"), Now >= Run->RecoveryEndsAt - .001);
+                if (bLinksLight)
+                {
+                    const double LinkAt = Run->RecoveryEndsAt - .15;
+                    const double Latest = FMath::Max(LinkAt, Run->LaterPressAt) + 3. * Session.GetWorld()->GetDeltaSeconds();
+                    const double StartedAt = Now - Combat.GetPhaseProgress() * .18;
+                    TestTrue(Scenario.Name + TEXT(" starts the reverse cut in the link window"),
+                        bLinked && Combat.GetPhase() == EFFCombatPhase::Windup && StartedAt >= LinkAt - .001
+                        && StartedAt <= Latest && StartedAt < Run->RecoveryEndsAt);
+                    if (Scenario.bEarly)
+                    {
+                        TestTrue(Scenario.Name + TEXT(" carries the step through the cut"), Combat.GetLightLinkFraction() >= .5f);
+                    }
+                }
+                else
+                {
+                    TestTrue(Scenario.Name + TEXT(" waits until recovery ends"), Now >= Run->RecoveryEndsAt - .001);
+                }
                 const float Cost = Combat.GetAttackCost(bHeavy);
                 TestTrue(Scenario.Name + TEXT(" spends one follow-up cost on start"),
                     FMath::IsNearlyEqual(Combat.GetStamina(), Run->OpeningStamina - Cost, 1.5f));
@@ -307,6 +330,15 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
                 Run->bFollowUpStarted = true;
             }
 
+            // The faster pair can finish before the Warden's counter lands.
+            // Still require the full held-input check after that stagger.
+            if (bLinksLight && Run->SettledAt >= 0. && Combat.GetPhase() == EFFCombatPhase::Stagger)
+            {
+                TestEqual(Scenario.Name + TEXT(" both cuts landed before the counter"), Run->Hits, 2);
+                TestTrue(Scenario.Name + TEXT(" took damage from the counter"), Combat.GetHealth() < Combat.GetMaxHealth());
+                AddInfo(Scenario.Name + TEXT(" Warden counter landed after recovery"));
+                Run->SettledAt = -1.;
+            }
             if (!Combat.IsIdle() && Run->bFollowUpStarted && Run->SettledAt < 0.) { return false; }
             const bool bRestoresGuard = Scenario.bRoll
                 && (Scenario.LaterKey == EKeys::RightMouseButton || Scenario.LaterKey == EKeys::SpaceBar);
