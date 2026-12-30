@@ -60,6 +60,12 @@ public:
     void ResumeJourney();
 #endif
     bool TryAttack(bool bHeavy = false);
+    /** Only a queued light can overlap the previous cut's recovery. */
+    bool IsLightLinkReady() const;
+    bool TryLightLink();
+    float GetFollowUpDelay(bool bHeavy) const;
+    /** 1 at the earliest handoff, 0 after full recovery. */
+    float GetLightLinkFraction() const { return bSwordAction ? LightLinkFraction : 0.f; }
     bool StartGuard();
     void StopGuard();
     /** Active fights supply the current input for this tick only. */
@@ -120,7 +126,8 @@ private:
     const FFFSwordStrike& Strike(bool bHeavy) const;
     void BladeSegment(const FVector& Origin, float Alpha, FVector& Base, FVector& Tip) const;
     void EnterPhase(EFFCombatPhase Next, float Duration = 0.f);
-    bool CanStart(float Cost, bool bAllowGuard = false) const;
+    bool CanSpend(float Cost) const;
+    bool StartAttack(bool bHeavy, EFFLightCut Previous);
     void Spend(float Cost);
     void AdvanceStamina(float Seconds);
     void AdvanceClocks(float Seconds);
@@ -162,6 +169,7 @@ private:
     bool bSwordAction = false;
     bool bHeavyAttack = false;
     EFFLightCut LightCut = EFFLightCut::None;
+    float LightLinkFraction = 0.f;
     FVector SwingForward = FVector::ForwardVector;
     FVector PreviousOrigin = FVector::ZeroVector;
     FVector DodgeDirection = FVector::ZeroVector;

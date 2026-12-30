@@ -68,6 +68,10 @@ UFFDuelPresentation::UFFDuelPresentation()
         "/Game/FracturedFrontier/Combat/AS_FFSwordReturn.AS_FFSwordReturn"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Diagonal(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordDiagonal.AS_FFSwordDiagonal"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> LinkedReturn(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordLinkedReturn.AS_FFSwordLinkedReturn"));
+    static const ConstructorHelpers::FObjectFinder<UAnimSequence> LinkedDiagonal(TEXT(
+        "/Game/FracturedFrontier/Combat/AS_FFSwordLinkedDiagonal.AS_FFSwordLinkedDiagonal"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Heavy(TEXT(
         "/Game/FracturedFrontier/Combat/AS_FFSwordHeavy.AS_FFSwordHeavy"));
     static const ConstructorHelpers::FObjectFinder<UAnimSequence> Overhead(TEXT(
@@ -83,6 +87,8 @@ UFFDuelPresentation::UFFDuelPresentation()
     OpeningStrike = Opening.Object;
     ReturnStrike = Return.Object;
     DiagonalStrike = Diagonal.Object;
+    LinkedReturnStrike = LinkedReturn.Object;
+    LinkedDiagonalStrike = LinkedDiagonal.Object;
     HeavyStrike = Heavy.Object;
     OverheadStrike = Overhead.Object;
     StaggerPose = Stagger.Object;
@@ -363,10 +369,11 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         }
         else
         {
+            const bool bStepping = Combat->GetLightLinkFraction() >= .5f;
             switch (Combat->GetLightCut())
             {
-            case EFFLightCut::Reverse: Pose = ReturnStrike; break;
-            case EFFLightCut::Descending: Pose = DiagonalStrike; break;
+            case EFFLightCut::Reverse: Pose = bStepping ? LinkedReturnStrike : ReturnStrike; break;
+            case EFFLightCut::Descending: Pose = bStepping ? LinkedDiagonalStrike : DiagonalStrike; break;
             default: Pose = OpeningStrike; break;
             }
         }
@@ -396,7 +403,8 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         {
             Pose = ReturnStrike;
         }
-        else if (Previous == EFFLightCut::Reverse && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike))
+        else if (Previous == EFFLightCut::Reverse &&
+            (CurrentPose == ReturnStrike || CurrentPose == LinkedReturnStrike || CurrentPose == DiagonalStrike))
         {
             Pose = DiagonalStrike;
         }
@@ -426,17 +434,23 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     if (!Combat->IsAttacking() && (Phase != EFFCombatPhase::Idle || !Pose)) { SettleTime = 0.f; }
     if (Pose != CurrentPose || (Pose && !Animation->GetActiveInstanceForMontage(CurrentMontage)))
     {
-        const bool bLinked = CurrentPose && Pose && ((CurrentPose == OpeningStrike && Pose == ReturnStrike)
-            || (CurrentPose == ReturnStrike && Pose == DiagonalStrike));
+        const bool bLinked = CurrentPose && Pose &&
+            ((CurrentPose == OpeningStrike && (Pose == ReturnStrike || Pose == LinkedReturnStrike))
+            || ((CurrentPose == ReturnStrike || CurrentPose == LinkedReturnStrike)
+                && (Pose == DiagonalStrike || Pose == LinkedDiagonalStrike)));
+        // The clips match at both the early and fully recovered seams. For
+        // presses between them, blend from the nearer pose before contact.
+        const float Link = Phase == EFFCombatPhase::Windup ? Combat->GetLightLinkFraction() : 0.f;
+        const float LinkBlend = .14f * FMath::Min(Link, 1.f - Link);
         if (CurrentMontage)
         {
-            Animation->Montage_Stop(bLinked ? 0.f : .11f, CurrentMontage);
+            Animation->Montage_Stop(bLinked ? LinkBlend : .11f, CurrentMontage);
         }
         CurrentPose = Pose;
         CurrentMontage = nullptr;
         if (Pose)
         {
-            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? 0.f : .09f, .11f);
+            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? LinkBlend : .09f, .11f);
             if (CurrentMontage)
             {
                 if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
@@ -470,7 +484,7 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
         && (CurrentPose == ReturnStrike || CurrentPose == DiagonalStrike));
     if (bUseGrip)
     {
-        // All five clips share a grip axis in hand_r space. Follow the wrist through
+        // All sword clips share a grip axis in hand_r space. Follow the wrist through
         // the draw, follow-through and handoff, even if the fighter has turned.
         const FVector Grip = CharacterMesh->GetSocketQuaternion(RightHand).RotateVector(FVector(-.8, 0., .6));
         GripWeight = FMath::Min(1.f, GripWeight + GetWorld()->GetDeltaSeconds() / .09f);
@@ -541,7 +555,7 @@ void UFFDuelPresentation::UpdateSword(EFFCombatPhase Phase, float Progress)
     {
         OverheadWeight = 1.f;
     }
-    else if (CurrentPose == ReturnStrike && Phase == EFFCombatPhase::Recovery)
+    else if ((CurrentPose == ReturnStrike || CurrentPose == LinkedReturnStrike) && Phase == EFFCombatPhase::Recovery)
     {
         OverheadWeight = FMath::SmoothStep(.08f, .48f, Progress);
     }

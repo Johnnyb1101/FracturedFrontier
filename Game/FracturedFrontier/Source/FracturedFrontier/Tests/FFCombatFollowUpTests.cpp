@@ -115,6 +115,110 @@ bool FFFCombatFollowUpTest::RunTest(const FString& Parameters)
         }
     }
 
+    // Keep these clock checks out of sword reach so contacts cannot affect the encounter.
+    Hero->SetActorLocation(Fight->EnemyLocation() + FVector(400., 0., 0.));
+    for (int32 Rate : {30, 60, 120})
+    {
+        const float FrameTime = 1.f / Rate;
+        for (float PressTime : {.39f, .489f, .49f, .54f, .564f, .566f, .639f})
+        {
+            const FString Case = FString::Printf(TEXT("Light chain at %d fps, %.0f ms"), Rate, PressTime * 1000.f);
+            Player->ResetCombat();
+            Fight->Strike(false);
+            float Age = 0.f;
+            EFFLightCut Current = EFFLightCut::Opening;
+            for (EFFLightCut Next : {EFFLightCut::Reverse, EFFLightCut::Descending})
+            {
+                while (Age < PressTime)
+                {
+                    const float Step = FMath::Min(PressTime - Age, FrameTime);
+                    Advance(Step);
+                    Age += Step;
+                }
+                if (!TestTrue(Case + TEXT(" current cut is recovering"),
+                    Player->GetLightCut() == Current && Player->GetPhase() == EFFCombatPhase::Recovery))
+                {
+                    return false;
+                }
+                const float Stamina = Player->GetStamina();
+                TestFalse(Case + TEXT(" direct attack still needs full recovery"), Player->TryAttack(false));
+                Fight->Strike(false);
+                TestEqual(Case + TEXT(" no charge on press"), Player->GetStamina(), Stamina);
+                while (Player->GetRecoveryRemaining() > .150001f)
+                {
+                    Fight->UpdateFollowUp(FrameTime);
+                    if (!TestTrue(Case + TEXT(" stays committed until the link"),
+                        Player->GetPhase() == EFFCombatPhase::Recovery && Player->GetLightCut() == Current))
+                    {
+                        return false;
+                    }
+                    TestEqual(Case + TEXT(" no charge before the link"), Player->GetStamina(), Stamina);
+                    Advance(FrameTime);
+                    Age += FrameTime;
+                }
+                Fight->UpdateFollowUp(FrameTime);
+                if (!TestTrue(Case + TEXT(" first legal update starts the next cut"),
+                    Player->GetPhase() == EFFCombatPhase::Windup && Player->GetLightCut() == Next))
+                {
+                    return false;
+                }
+                TestEqual(Case + TEXT(" exactly one charge"), Player->GetStamina(), Stamina - Player->GetAttackCost(false));
+
+                const float LinkAt = Age;
+                TestTrue(Case + TEXT(" uses the nearer starting pose"),
+                    (Player->GetLightLinkFraction() >= .5f) == (LinkAt < .565f));
+                Age = 0.f;
+                while (Age < .18f + FrameTime && Player->GetPhase() == EFFCombatPhase::Windup)
+                {
+                    Fight->UpdateFollowUp(FrameTime);
+                    Advance(FrameTime);
+                    Age += FrameTime;
+                }
+                TestTrue(Case + TEXT(" next cut is active"), Player->GetPhase() == EFFCombatPhase::Active);
+                const float ExpectedGap = FMath::Max(.49f, PressTime) + .18f - .32f;
+                TestTrue(Case + TEXT(" active gap matches the link timing"),
+                    FMath::IsNearlyEqual(LinkAt + Age - .32f, ExpectedGap, 2.f * FrameTime + .000001f));
+                Current = Next;
+            }
+
+            Advance(.39f - Age);
+            Fight->Strike(false);
+            Fight->UpdateFollowUp(FrameTime);
+            Advance(.11f);
+            Fight->UpdateFollowUp(FrameTime);
+            TestTrue(Case + TEXT(" descending cut keeps its recovery"),
+                Player->GetPhase() == EFFCombatPhase::Recovery && Player->GetLightCut() == EFFLightCut::Descending);
+            TestTrue(Case + TEXT(" early finisher press was discarded"), Fight->FollowUp == UFFMineEncounter::EFollowUp::None);
+            Advance(.041f);
+            Fight->Strike(false);
+            Fight->UpdateFollowUp(FrameTime);
+            TestTrue(Case + TEXT(" late finisher press waits for full recovery"), Player->GetPhase() == EFFCombatPhase::Recovery);
+            Advance(.10f);
+            Fight->UpdateFollowUp(FrameTime);
+            TestTrue(Case + TEXT(" full recovery allows a new opening cut"),
+                Player->GetPhase() == EFFCombatPhase::Windup && Player->GetLightCut() == EFFLightCut::Opening);
+            Advance(.641f);
+            Fight->UpdateFollowUp(FrameTime);
+            TestTrue(Case + TEXT(" consumed presses do not repeat"), Player->IsIdle());
+        }
+    }
+
+    for (bool bInterrupt : {false, true})
+    {
+        Player->ResetCombat();
+        Fight->Strike(false);
+        Advance(bInterrupt ? .39f : .389f);
+        Fight->Strike(false);
+        if (bInterrupt) { Player->Interrupt(.01f); }
+        Advance(.102f);
+        Fight->UpdateFollowUp(.016f);
+        Advance(.16f);
+        Fight->UpdateFollowUp(.016f);
+        TestTrue(bInterrupt ? TEXT("Interrupted light link never starts") : TEXT("Press before 390 ms never starts"),
+            Player->IsIdle() && Fight->FollowUp == UFFMineEncounter::EFollowUp::None);
+    }
+    Hero->SetActorLocation(Start);
+
     auto QueueHeavy = [Fight, Player, Advance]()
     {
         Player->ResetCombat();

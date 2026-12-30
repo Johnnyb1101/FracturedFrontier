@@ -80,6 +80,8 @@ private:
     UPROPERTY() TObjectPtr<UAnimSequence> OpeningStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> ReturnStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> DiagonalStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> LinkedReturnStrike;
+    UPROPERTY() TObjectPtr<UAnimSequence> LinkedDiagonalStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> HeavyStrike;
     UPROPERTY() TObjectPtr<UAnimSequence> OverheadStrike;
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> GuardPose;
