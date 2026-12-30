@@ -72,7 +72,7 @@ bool FFFBossPlayTest::RunTest(const FString& Parameters)
             if (FPlatformTime::Seconds() - Start <= Limit) { return false; }
             if (Session && Session->PC.IsValid())
             {
-                for (const FKey& Key : {EKeys::W, EKeys::S, EKeys::Q}) { SendKey(*Session, Key, IE_Released); }
+                for (const FKey& Key : {EKeys::W, EKeys::S, EKeys::MiddleMouseButton}) { SendKey(*Session, Key, IE_Released); }
             }
             Run->bFailed = true;
             AddError(FString::Printf(TEXT("Boss timed out waiting for %s. Feedback: %s. Player HP: %.0f. Boss HP: %.0f"),
@@ -315,7 +315,7 @@ bool FFFBossPlayTest::RunTest(const FString& Parameters)
             };
             if (bAttackHeld)
             {
-                SendKey(Session, EKeys::Q, IE_Released);
+                SendKey(Session, EKeys::MiddleMouseButton, IE_Released);
                 bAttackHeld = false;
             }
             if (Session.BossScene == Scene)
@@ -381,7 +381,7 @@ bool FFFBossPlayTest::RunTest(const FString& Parameters)
                 return false;
             }
             Move(FKey());
-            SendKey(Session, EKeys::Q, IE_Pressed);
+            SendKey(Session, EKeys::MiddleMouseButton, IE_Pressed);
             bAttackHeld = true;
             return false;
         }, 45.);

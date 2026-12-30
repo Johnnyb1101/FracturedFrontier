@@ -203,7 +203,7 @@ bool FFFMinePlayTest::RunTest(const FString& Parameters)
 
     for (const bool bHeavy : {true, true, false})
     {
-        const FKey Attack = bHeavy ? EKeys::Q : EKeys::LeftMouseButton;
+        const FKey Attack = bHeavy ? EKeys::MiddleMouseButton : EKeys::LeftMouseButton;
         Wait(TEXT("read the Warden windup and strike"), [Run, bHeavy, Attack, SendKey](AFFRegionSession& Session)
         {
             auto* PlayerCombat = Session.Player->FindComponentByClass<UFFCombatComponent>();

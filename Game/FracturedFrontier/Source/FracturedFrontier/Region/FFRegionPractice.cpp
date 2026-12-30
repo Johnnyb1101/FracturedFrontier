@@ -122,6 +122,7 @@ void AFFRegionSession::StartPractice(bool bBoss)
     }
     bPracticeBoss = bBoss;
     Mine->Reset(-1.f);
+    Sword->SetVisibility(false);
     BossView->UpdateFloor(*Mine);
     BossView->ShowFracture(false);
     const double Height = Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.15;

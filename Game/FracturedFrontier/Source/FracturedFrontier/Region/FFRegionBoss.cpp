@@ -1,4 +1,5 @@
 #include "Region/FFRegionSession.h"
+#include "Components/StaticMeshComponent.h"
 
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -35,6 +36,7 @@ void AFFRegionSession::ChallengeBoss()
         return;
     }
     EncounterLife = Camp->Home.Life;
+    Sword->SetVisibility(false);
     PendingCheckpoint.Reset();
     Camp->SetCacheInteraction(false);
     BossView->Crown(Mine->BossActor());

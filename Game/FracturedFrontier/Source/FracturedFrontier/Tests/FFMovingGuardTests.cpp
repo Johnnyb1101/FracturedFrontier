@@ -286,4 +286,248 @@ bool FFFBucklerGuardPoseTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFMovingCarryPoseTest, "FracturedFrontier.Combat.MovingGuard.DrawnCarry",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFMovingCarryPoseTest::RunTest(const FString& Parameters)
+{
+    auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple"));
+    auto* Opening = LoadObject<UAnimSequence>(nullptr, TEXT(
+        "/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordOpen_WristTest.AS_FFSwordOpen_WristTest"));
+    if (!TestNotNull(TEXT("Mannequin mesh"), Mesh) || !TestNotNull(TEXT("Approved opening stance"), Opening))
+    {
+        return false;
+    }
+
+    const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
+    TArray<FBoneIndexType> Required;
+    for (int32 Id = 0; Id < Skeleton.GetNum(); ++Id) { Required.Add(static_cast<FBoneIndexType>(Id)); }
+    const FBoneContainer Bones(Required, UE::Anim::FCurveFilterSettings(), *Mesh);
+    enum EBone { Root, Spine, LeftFoot, RightFoot, LeftArm, RightArm, LeftForearm, RightForearm, LeftHand, RightHand,
+        LeftTarget, RightTarget, GunTarget, LeftFingers, RightFingers };
+    const FName Names[] = {TEXT("root"), TEXT("spine_03"), TEXT("foot_l"), TEXT("foot_r"),
+        TEXT("upperarm_l"), TEXT("upperarm_r"), TEXT("lowerarm_l"), TEXT("lowerarm_r"), TEXT("hand_l"), TEXT("hand_r"),
+        TEXT("ik_hand_l"), TEXT("ik_hand_r"), TEXT("ik_hand_gun"), TEXT("middle_01_l"), TEXT("middle_01_r")};
+    TArray<FCompactPoseBoneIndex> Indices;
+    for (const FName Name : Names)
+    {
+        const auto Index = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Skeleton.FindBoneIndex(Name)));
+        if (!TestTrue(Name.ToString() + TEXT(" exists"), Index.IsValid())) { return false; }
+        Indices.Add(Index);
+    }
+    const auto Sample = [&](const UFFGuardSequence& Sequence)
+    {
+        FMemMark Mark(FMemStack::Get());
+        FCompactPose Pose;
+        Pose.SetBoneContainer(&Bones);
+        FBlendedCurve Curves;
+        Curves.InitFrom(Bones);
+        UE::Anim::FStackAttributeContainer Attributes;
+        FAnimationPoseData Data(Pose, Curves, Attributes);
+        Sequence.GetAnimationPose(Data, FAnimExtractContext(0.));
+        FCSPose<FCompactPose> Component;
+        Component.InitPose(Pose);
+        TArray<FTransform> Result;
+        for (const auto Index : Indices) { Result.Add(Component.GetComponentSpaceTransform(Index)); }
+        return Result;
+    };
+    const auto SamePose = [](const TArray<FTransform>& A, const TArray<FTransform>& B)
+    {
+        for (int32 Id = 0; Id < A.Num(); ++Id)
+        {
+            if (!A[Id].Equals(B[Id], .001)) { return false; }
+        }
+        return true;
+    };
+
+    for (const bool bBuckler : {false, true})
+    {
+        auto* Reference = UFFGuardSequence::Create(GetTransientPackage(), Opening, bBuckler);
+        auto* Carry = UFFGuardSequence::Create(GetTransientPackage(), Opening, bBuckler);
+        if (!TestNotNull(TEXT("Reference carry"), Reference) || !TestNotNull(TEXT("Moving carry"), Carry))
+        {
+            return false;
+        }
+        constexpr float Delta = 1.f / 60.f;
+        Reference->Advance(FVector::ZeroVector, Delta, true, EFFBucklerReaction::None, 0.f, 0.f);
+        const auto Ready = Sample(*Reference);
+        Carry->Advance(FVector::ZeroVector, Delta, true, EFFBucklerReaction::None, 0.f, 0.f, true);
+        const auto Idle = Sample(*Carry);
+        TestTrue(TEXT("Relaxing the arms keeps the root, torso and feet on the ready pose"),
+            Idle[Root].Equals(Ready[Root], .001) && Idle[Spine].Equals(Ready[Spine], .001)
+            && Idle[LeftFoot].Equals(Ready[LeftFoot], .001) && Idle[RightFoot].Equals(Ready[RightFoot], .001));
+        const EBone Shoulders[] = {LeftArm, RightArm};
+        const EBone Elbows[] = {LeftForearm, RightForearm};
+        const EBone Hands[] = {LeftHand, RightHand};
+        for (int32 Side = 0; Side < UE_ARRAY_COUNT(Hands); ++Side)
+        {
+            const FVector Shoulder = Idle[Shoulders[Side]].GetLocation();
+            const FVector Elbow = Idle[Elbows[Side]].GetLocation();
+            const FVector Wrist = Idle[Hands[Side]].GetLocation();
+            const double OutwardSign = Side == 0 ? 1. : -1.;
+            TestTrue(FString::Printf(TEXT("%s arm hangs beside the body (wrist from shoulder %.1f, %.1f, %.1f cm)"),
+                Side == 0 ? TEXT("Left") : TEXT("Right"), Wrist.X - Shoulder.X, Wrist.Y - Shoulder.Y, Wrist.Z - Shoulder.Z),
+                Shoulder.Z - Elbow.Z > 15. && Elbow.Z - Wrist.Z > 12.
+                && (Wrist.X - Shoulder.X) * OutwardSign > -5. && FMath::Abs(Wrist.Y - Shoulder.Y) < 24.);
+        }
+        const FVector SwordGrip = Idle[RightHand].GetRotation().RotateVector(FVector(-.8, 0., .6));
+        const FVector Palm = FMath::Lerp(Idle[RightHand].GetLocation(), Idle[RightFingers].GetLocation(), .57);
+        const FVector Tip = Palm + SwordGrip * 125.;
+        TestTrue(TEXT("The sword points down and outward with room above the planted shoes"),
+            SwordGrip.X < -.75 && SwordGrip.Z < -.25 && SwordGrip.Z > -.55
+            && Tip.Z > FMath::Min(Idle[LeftFoot].GetLocation().Z, Idle[RightFoot].GetLocation().Z));
+        const auto OffsetMatches = [&](const TArray<FTransform>& Pose, EBone Bone, EBone Parent)
+        {
+            return Pose[Bone].GetRelativeTransform(Pose[Parent]).Equals(
+                Ready[Bone].GetRelativeTransform(Ready[Parent]), .001);
+        };
+        TestTrue(TEXT("The relaxed pose preserves both finger grips and hand IK offsets"),
+            OffsetMatches(Idle, LeftTarget, LeftHand) && OffsetMatches(Idle, RightTarget, RightHand)
+            && OffsetMatches(Idle, GunTarget, RightHand)
+            && OffsetMatches(Idle, LeftFingers, LeftHand) && OffsetMatches(Idle, RightFingers, RightHand));
+
+        Carry->Advance(FVector(200., 0., 0.), Delta, false, EFFBucklerReaction::None, 0.f, 0.f, true);
+        const auto FirstStep = Sample(*Carry);
+        Carry->Advance(FVector(200., 0., 0.), Delta * 6.f, true, EFFBucklerReaction::None, 0.f, 0.f, true);
+        const auto FirstGait = Sample(*Carry);
+        const double FirstStepAngle = FirstStep[RightHand].GetRotation().AngularDistance(Idle[RightHand].GetRotation());
+        const double GaitAngle = FirstGait[RightHand].GetRotation().AngularDistance(Idle[RightHand].GetRotation());
+        TestTrue(TEXT("The first step starts blending the sword hand out of the relaxed stance"),
+            FirstStepAngle > .01 && FirstStepAngle < GaitAngle);
+        const auto ForwardTilt = [&](const TArray<FTransform>& Pose)
+        {
+            const FQuat Tilt = Pose[Spine].GetRotation() * Idle[Spine].GetRotation().Inverse();
+            const FVector Up = Tilt.RotateVector(FVector::UpVector);
+            return FMath::RadiansToDegrees(FMath::Atan2(Up.Y, Up.Z));
+        };
+        const float Speeds[] = {200.f, 500.f, 750.f};
+        double MeanTilt[UE_ARRAY_COUNT(Speeds)] = {};
+        for (int32 SpeedIndex = 0; SpeedIndex < UE_ARRAY_COUNT(Speeds); ++SpeedIndex)
+        {
+            const FVector Velocity(Speeds[SpeedIndex], 0., 0.);
+            const FString Gait = FString::Printf(TEXT("%s at %.0f cm/s"), bBuckler ? TEXT("Buckler") : TEXT("Sword"), Speeds[SpeedIndex]);
+            constexpr int32 SettleFrames = 12;
+            constexpr int32 SampleFrames = 120;
+            bool bRootStill = true, bGripPreserved = true;
+            FQuat FirstSpine = FQuat::Identity;
+            double TorsoTravel = 0.;
+            FVector FirstShoulders[2];
+            double ShoulderTravel[2] = {};
+            double MinArmLead[2] = {TNumericLimits<double>::Max(), TNumericLimits<double>::Max()};
+            double MaxArmLead[2] = {-TNumericLimits<double>::Max(), -TNumericLimits<double>::Max()};
+            double SumFootLead = 0., SumArmLead[2] = {}, SumOppositeLead[2] = {};
+            for (int32 Frame = 0; Frame < SettleFrames + SampleFrames; ++Frame)
+            {
+                Reference->Advance(Velocity, Delta, Frame == 0, EFFBucklerReaction::None, 0.f, 0.f);
+                Carry->Advance(Velocity, Delta, Frame == 0, EFFBucklerReaction::None, 0.f, 0.f, true);
+                const auto Base = Sample(*Reference);
+                const auto Drawn = Sample(*Carry);
+                bRootStill &= Drawn[Root].Equals(Base[Root], .001);
+                const auto SameReadyOffset = [&](EBone Bone, EBone Parent)
+                {
+                    return OffsetMatches(Drawn, Bone, Parent);
+                };
+                if (Frame < SettleFrames) { continue; }
+
+                bGripPreserved &= SameReadyOffset(LeftHand, LeftForearm) && SameReadyOffset(RightHand, RightForearm)
+                    && SameReadyOffset(LeftTarget, LeftHand) && SameReadyOffset(RightTarget, RightHand)
+                    && SameReadyOffset(GunTarget, RightHand)
+                    && SameReadyOffset(LeftFingers, LeftHand) && SameReadyOffset(RightFingers, RightHand);
+
+                const FQuat SpineRotation = Drawn[Spine].GetRotation();
+                if (Frame == SettleFrames) { FirstSpine = SpineRotation; }
+                TorsoTravel = FMath::Max(TorsoTravel, FirstSpine.AngularDistance(SpineRotation));
+                MeanTilt[SpeedIndex] += ForwardTilt(Drawn) / SampleFrames;
+
+                const double FootLead = Drawn[RightFoot].GetLocation().Y - Drawn[LeftFoot].GetLocation().Y;
+                SumFootLead += FootLead;
+                for (int32 Side = 0; Side < UE_ARRAY_COUNT(Shoulders); ++Side)
+                {
+                    const FVector Shoulder = Drawn[Shoulders[Side]].GetLocation();
+                    if (Frame == SettleFrames) { FirstShoulders[Side] = Shoulder; }
+                    ShoulderTravel[Side] = FMath::Max(ShoulderTravel[Side], FVector::Distance(Shoulder, FirstShoulders[Side]));
+                    const FVector UpperArm = Drawn[Elbows[Side]].GetLocation() - Shoulder;
+                    const double ArmLead = FVector::DotProduct(SpineRotation.UnrotateVector(UpperArm),
+                        Idle[Spine].GetRotation().UnrotateVector(FVector::RightVector));
+                    MinArmLead[Side] = FMath::Min(MinArmLead[Side], ArmLead);
+                    MaxArmLead[Side] = FMath::Max(MaxArmLead[Side], ArmLead);
+                    SumArmLead[Side] += ArmLead;
+                    SumOppositeLead[Side] += ArmLead * FootLead;
+                }
+            }
+            const double LeftCovariance = SumOppositeLead[0] - SumArmLead[0] * SumFootLead / SampleFrames;
+            const double RightCovariance = SumOppositeLead[1] - SumArmLead[1] * SumFootLead / SampleFrames;
+            TestTrue(Gait + FString::Printf(TEXT(" rotates the torso and moves both shoulders (%.2f degrees, %.2f and %.2f cm)"),
+                FMath::RadiansToDegrees(TorsoTravel), ShoulderTravel[0], ShoulderTravel[1]),
+                TorsoTravel > FMath::DegreesToRadians(1.) && ShoulderTravel[0] > 1. && ShoulderTravel[1] > 1.);
+            const double LeftSwing = MaxArmLead[0] - MinArmLead[0], RightSwing = MaxArmLead[1] - MinArmLead[1];
+            TestTrue(Gait + FString::Printf(TEXT(" swings both arms against the opposite leading foot (%.2f and %.2f cm, covariance sums %.2f and %.2f)"),
+                LeftSwing, RightSwing, LeftCovariance, RightCovariance),
+                LeftSwing > 2. && RightSwing > 2. && LeftCovariance > 0. && RightCovariance < 0.);
+            TestTrue(Gait + TEXT(" keeps the root in place"), bRootStill);
+            TestTrue(Gait + TEXT(" preserves wrist, finger and hand IK offsets"), bGripPreserved);
+        }
+        TestTrue(FString::Printf(TEXT("Sprint leans farther forward than walk or run (%.1f, %.1f, %.1f degrees)"),
+            MeanTilt[0], MeanTilt[1], MeanTilt[2]), MeanTilt[2] > 3. && MeanTilt[2] > MeanTilt[0] + 2.
+            && MeanTilt[2] > MeanTilt[1] + 2.);
+
+        const auto Traveling = Sample(*Carry);
+        Carry->Advance(FVector::ZeroVector, Delta, false, EFFBucklerReaction::None, 0.f, 0.f, true);
+        const auto Slowing = Sample(*Carry);
+        const double TravelingTilt = Traveling[Spine].GetRotation().AngularDistance(Idle[Spine].GetRotation());
+        const double SlowingTilt = Slowing[Spine].GetRotation().AngularDistance(Idle[Spine].GetRotation());
+        TestTrue(TEXT("The first stop frame blends the sprint torso toward idle"),
+            SlowingTilt > .01 && SlowingTilt < TravelingTilt);
+        for (int32 Frame = 1; Frame < 30; ++Frame)
+        {
+            Carry->Advance(FVector::ZeroVector, Delta, false, EFFBucklerReaction::None, 0.f, 0.f, true);
+        }
+        TestTrue(TEXT("Stopping settles both arms back to the relaxed stance"), SamePose(Sample(*Carry), Idle));
+
+        for (const FVector Direction : {FVector::RightVector, -FVector::ForwardVector})
+        {
+            // Match distance traveled per sample so both speeds evaluate the same directional gait phase.
+            bool bSameTorso = true;
+            for (int32 Frame = 0; Frame < 30; ++Frame)
+            {
+                Reference->Advance(Direction * 500., Delta, Frame == 0, EFFBucklerReaction::None, 0.f, 0.f, true);
+                Carry->Advance(Direction * 750., Delta * (500.f / 750.f), Frame == 0,
+                    EFFBucklerReaction::None, 0.f, 0.f, true);
+                if (Frame >= 12)
+                {
+                    bSameTorso &= Sample(*Reference)[Spine].GetRotation().AngularDistance(
+                        Sample(*Carry)[Spine].GetRotation()) < .01;
+                }
+            }
+            TestTrue(Direction.Y > 0. ? TEXT("Fast strafing does not add forward sprint lean")
+                : TEXT("Fast backpedaling does not add forward sprint lean"), bSameTorso);
+        }
+
+        if (bBuckler)
+        {
+            const FVector JogVelocity(500., 0., 0.);
+            Carry->Advance(JogVelocity, .2f, true, EFFBucklerReaction::None, 0.f, 0.f, true);
+            const auto Relaxed = Sample(*Carry);
+            Carry->Advance(JogVelocity, .2f, true, EFFBucklerReaction::None, 0.f, .5f, true);
+            const auto Raising = Sample(*Carry);
+            Carry->Advance(JogVelocity, .2f, true, EFFBucklerReaction::None, 0.f, 1.f, true);
+            const auto Raised = Sample(*Carry);
+            const double RaiseDistance = Relaxed[Spine].GetRotation().AngularDistance(Raised[Spine].GetRotation());
+            TestTrue(TEXT("Partially raising guard blends from the relaxed travel torso toward full guard"),
+                Raising[Spine].GetRotation().AngularDistance(Raised[Spine].GetRotation()) < RaiseDistance
+                && Raising[Spine].GetRotation().AngularDistance(Relaxed[Spine].GetRotation()) < RaiseDistance);
+            for (const auto Reaction : {EFFBucklerReaction::None, EFFBucklerReaction::Parry})
+            {
+                const FVector Velocity(500., 0., 0.);
+                Reference->Advance(Velocity, .2f, true, Reaction, .13f, 1.f);
+                Carry->Advance(Velocity, .2f, true, Reaction, .13f, 1.f, true);
+                TestTrue(TEXT("Full guard and parry retain their approved moving poses"),
+                    SamePose(Sample(*Carry), Sample(*Reference)));
+            }
+        }
+    }
+    return true;
+}
+
 #endif

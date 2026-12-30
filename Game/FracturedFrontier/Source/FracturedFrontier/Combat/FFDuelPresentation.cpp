@@ -493,7 +493,7 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
                 bRaised ? 8.5f : 6.f);
             const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
             BucklerGuardPose->Advance(Velocity, DeltaTime, CurrentPose != BucklerGuardPose, Reaction,
-                BucklerReactionAge, BucklerRaise);
+                BucklerReactionAge, BucklerRaise, bGrounded);
         }
         Pose = BucklerGuardPose;
         Sample = 0.f;
@@ -578,7 +578,7 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     }
 
     // The first cut settles into its neutral carry rather than pre-drawing a
-    // second attack. Hold the same grip during travel while animating the legs.
+    // second attack. Hold the same grip while the natural locomotion drives travel.
     if (!Pose && Phase == EFFCombatPhase::Idle && CarryPose)
     {
         if (bGrounded)
@@ -590,7 +590,8 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
             else
             {
                 const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
-                CarryPose->Advance(Velocity, DeltaTime, CurrentPose != CarryPose);
+                CarryPose->Advance(Velocity, DeltaTime, CurrentPose != CarryPose,
+                    EFFBucklerReaction::None, 0.f, 0.f, true);
                 Pose = CarryPose;
             }
             Sample = 0.f;

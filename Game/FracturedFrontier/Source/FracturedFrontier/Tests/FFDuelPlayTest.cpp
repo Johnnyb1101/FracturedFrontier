@@ -104,7 +104,7 @@ bool FFFDuelPlayTest::RunTest(const FString& Parameters)
     });
     for (int32 Hit = 1; Hit <= 2; ++Hit)
     {
-        Press(EKeys::Q);
+        Press(EKeys::MiddleMouseButton);
         Wait(TEXT("heavy hit followed by recovery"), [Hit](auto& A)
         {
             return A.PlayerCombat->IsIdle() && A.State->GetProgression().GetSwordProficiency() == Hit * 2;

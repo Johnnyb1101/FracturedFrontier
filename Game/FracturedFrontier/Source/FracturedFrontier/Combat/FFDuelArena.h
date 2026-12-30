@@ -101,6 +101,7 @@ private:
     void UpdateOpponent(float DeltaSeconds);
     void FaceOpponent();
     void Strike(bool bHeavy);
+    void HeavyStrike() { Strike(true); }
     void Guard();
     void ReleaseGuard();
     void Dodge();
