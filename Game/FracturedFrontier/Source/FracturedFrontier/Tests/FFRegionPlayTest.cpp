@@ -211,6 +211,10 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
     Press(EKeys::K);
     Wait(TEXT("save and reopen the valley"), [this, Run, Map](AFFRegionSession& Session)
     {
+        if (Session.HasPendingManualSave())
+        {
+            return false;
+        }
         FFRegionSave::FRecord Saved;
         if (FFRegionSave::Load(Run->Slot, Saved) != FFRegionSave::EResult::Success)
         {

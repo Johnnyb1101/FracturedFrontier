@@ -1,5 +1,6 @@
 #include "Persistence/FFRegionSave.h"
 
+#include "Async/Async.h"
 #include "HAL/FileManager.h"
 #include "Misc/Crc.h"
 #include "Misc/FileHelper.h"
@@ -396,8 +397,34 @@ namespace FFRegionSave
         return Result;
     }
 
-    EResult Save(const FString& Slot, const FRecord& Record)
+    static bool WriteFileBytes(const FString& Path, const TArray<uint8>& Bytes)
     {
+        return IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true)
+            && FFileHelper::SaveArrayToFile(Bytes, *Path);
+    }
+
+    static EResult VerifyWrite(const FString& Path, const TArray<uint8>& Expected)
+    {
+        FFFRegionSnapshot Readback;
+        Readback.Read(Path, SchemaVersion);
+        return Readback.State == FFFRegionSnapshot::EState::Valid && Readback.Bytes == Expected
+            ? EResult::Success : EResult::WriteFailed;
+    }
+
+    EResult FManualSave::Finish()
+    {
+        if (!IsInGameThread() || !IsPending()) { return EResult::Invalid; }
+        // Only conflicting operations wait. Normal ticks call Finish once the worker is ready.
+        const TArray<uint8>& Expected = Write.Get();
+        const EResult Result = Expected.IsEmpty() ? EResult::WriteFailed : VerifyWrite(Path, Expected);
+        Write.Reset();
+        Path.Reset();
+        return Result;
+    }
+
+    EResult Save(const FString& Slot, const FRecord& Record, FManualSave* Manual)
+    {
+        if (Manual && Manual->IsPending()) { return EResult::Invalid; }
         if (IsRegionSlot(Slot) && SlotVersion(Slot) != SchemaVersion)
         {
             return EResult::Protected;
@@ -428,16 +455,21 @@ namespace FFRegionSave
         uint32 Checksum = FCrc::MemCrc32(Next.Bytes.GetData(), Next.Bytes.Num());
         Writer << Checksum;
         const FString Path = RegionPath(Slot, Pair.Current == 0 ? 1 : 0);
-        if (Writer.IsError() || Next.Bytes.Num() != SnapshotBytes
-            || !IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true)
-            || !FFileHelper::SaveArrayToFile(Next.Bytes, *Path))
+        if (Writer.IsError() || Next.Bytes.Num() != SnapshotBytes) { return EResult::WriteFailed; }
+        if (!Manual)
         {
-            return EResult::WriteFailed;
+            return WriteFileBytes(Path, Next.Bytes) ? VerifyWrite(Path, Next.Bytes) : EResult::WriteFailed;
         }
-        FFFRegionSnapshot Readback;
-        Readback.Read(Path, SchemaVersion);
-        return Readback.State == FFFRegionSnapshot::EState::Valid && Readback.Bytes == Next.Bytes
-            ? EResult::Success : EResult::WriteFailed;
+
+        // No actors, slot decisions or game-thread callbacks on the worker. Return the original
+        // bytes for verification without making a second copy. A valid snapshot is never empty.
+        Manual->Path = Path;
+        Manual->Write = Async(EAsyncExecution::ThreadPool, [Path, Bytes = MoveTemp(Next.Bytes)]() mutable
+        {
+            if (!WriteFileBytes(Path, Bytes)) { Bytes.Reset(); }
+            return MoveTemp(Bytes);
+        });
+        return EResult::Pending;
     }
 
     bool Apply(AFFPlayerState& Player, const FRecord& Record)

@@ -343,6 +343,10 @@ bool FFFMinePlayTest::RunTest(const FString& Parameters)
     Press(EKeys::K);
     Wait(TEXT("save the active mine and reopen the valley"), [this, Run, Map](AFFRegionSession& Session)
     {
+        if (Session.HasPendingManualSave())
+        {
+            return false;
+        }
         if (!TestTrue(TEXT("K wrote a readable mine checkpoint"),
             FFRegionSave::Load(Run->Slot, Run->Saved) == FFRegionSave::EResult::Success))
         {

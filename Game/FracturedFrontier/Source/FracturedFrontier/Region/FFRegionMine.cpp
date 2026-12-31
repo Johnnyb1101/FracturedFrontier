@@ -67,6 +67,7 @@ void AFFRegionSession::Checkpoint(const FString& Message)
         return;
     }
     PendingCheckpoint.Reset();
+    FinishManualSave();
     // O restores a separate timeline. Only an explicit K can promote it to the primary.
     if (Save(bCheckpointRecovery))
     {
