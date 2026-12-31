@@ -131,10 +131,10 @@ namespace
         const auto SwordHand = FindBone(Pose, TEXT("hand_r"));
         if (SwordHand.IsValid() && Pose.GetParentBoneIndex(SwordHand).IsValid())
         {
-            // Match the sword's authored grip axis. A shallow drop gives the
-            // full-length blade room above the floor while it clears the right leg.
+            // Match the sword's authored grip axis. Mesh +Y is forward: point
+            // the blade straight ahead, 32 degrees down, without lateral flare.
             const FVector Grip = ComponentPose(Pose, SwordHand).GetRotation().RotateVector(FVector(-.8, 0., .6));
-            RotateWrist(SwordHand, Grip, FVector(-.87, .28, -.40).GetSafeNormal());
+            RotateWrist(SwordHand, Grip, FVector(0., .848048, -.529919).GetSafeNormal());
         }
         const auto ShieldHand = FindBone(Pose, TEXT("hand_l"));
         const auto Middle = FindBone(Pose, TEXT("middle_01_l"));
