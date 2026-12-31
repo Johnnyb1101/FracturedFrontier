@@ -96,6 +96,8 @@ public:
     bool IsDodging() const { return Phase == EFFCombatPhase::Dodge; }
     bool IsRollCommitted() const { return IsDodging() || (Phase == EFFCombatPhase::Recovery && !bSwordAction); }
     bool AllowsMovement() const { return IsIdle() || IsGuarding() || (IsRollCommitted() && !IsDodging()); }
+    /** Filter this frame's player input before character movement consumes it. */
+    void ApplyMovementLimits();
     FVector GetDodgeDirection() const { return IsRollCommitted() ? DodgeDirection : FVector::ZeroVector; }
     float GetRollExitSpeed() const;
     bool IsInvulnerable() const;

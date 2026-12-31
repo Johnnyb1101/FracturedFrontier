@@ -100,6 +100,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> CarryPose;
     UPROPERTY() TObjectPtr<UAnimSequence> StaggerPose;
     UPROPERTY() TObjectPtr<UAnimSequenceBase> CurrentPose;
+    UPROPERTY(Transient) TObjectPtr<UFFGuardSequence> AttackPose;
     UPROPERTY() TObjectPtr<UAnimMontage> CurrentMontage;
 
     TArray<FVector> SparkVelocities;

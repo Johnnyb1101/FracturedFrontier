@@ -2,6 +2,7 @@
 
 #include "Combat/FFCombatComponent.h"
 #include "Combat/FFDuelPresentation.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "FracturedFrontierCharacter.h"
@@ -152,6 +153,54 @@ bool FFFExplorationCombatPlayTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Sheathed inputs spend no stamina"), Combat.GetStamina(), Run->InitialStamina);
         return true;
     });
+    struct FBackProbe
+    {
+        FTransform Start;
+        FTransform Mount;
+        FTransform RootSpace;
+        double SampleStart = -1.;
+        double MaxRootDisplacement = 0.;
+        double MaxRootAngle = 0.;
+        double MaxMountDrift = 0.;
+        double MaxMountAngle = 0.;
+    };
+    const auto Back = MakeShared<FBackProbe>();
+    Wait(TEXT("start sheathed sword travel"), [this, Back, Send](AFFRegionSession& Session, auto&)
+    {
+        auto* Mesh = Session.Player->GetMesh();
+        if (!Session.Sword->IsVisible() || !Session.Player->GetCharacterMovement()->IsMovingOnGround()) { return false; }
+        TestTrue(TEXT("Sheathed sword mounts on the animated skeletal mesh"), Session.Sword->GetAttachParent() == Mesh);
+        TestEqual(TEXT("Sheathed sword follows the upper spine"), Session.Sword->GetAttachSocketName(), FName(TEXT("spine_04")));
+        Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+        Mesh->bEnableUpdateRateOptimizations = false;
+        Back->Start = Session.Player->GetActorTransform();
+        Back->Mount = Session.Sword->GetComponentTransform().GetRelativeTransform(Mesh->GetSocketTransform(TEXT("spine_04")));
+        Back->RootSpace = Session.Sword->GetComponentTransform().GetRelativeTransform(Back->Start);
+        Send(Session, EKeys::W, IE_Pressed);
+        return true;
+    });
+    Wait(TEXT("measure actual sheathed sword travel"), [this, Back, Send](AFFRegionSession& Session, auto&)
+    {
+        if (Session.Player->GetVelocity().Size2D() < 400.) { return false; }
+        const FTransform Sword = Session.Sword->GetComponentTransform();
+        const FTransform Mount = Sword.GetRelativeTransform(Session.Player->GetMesh()->GetSocketTransform(TEXT("spine_04")));
+        const FTransform RootSpace = Sword.GetRelativeTransform(Session.Player->GetActorTransform());
+        Back->MaxRootDisplacement = FMath::Max(Back->MaxRootDisplacement, FVector::Distance(RootSpace.GetLocation(), Back->RootSpace.GetLocation()));
+        Back->MaxRootAngle = FMath::Max(Back->MaxRootAngle, FMath::RadiansToDegrees(RootSpace.GetRotation().AngularDistance(Back->RootSpace.GetRotation())));
+        Back->MaxMountDrift = FMath::Max(Back->MaxMountDrift, FVector::Distance(Mount.GetLocation(), Back->Mount.GetLocation()));
+        Back->MaxMountAngle = FMath::Max(Back->MaxMountAngle, FMath::RadiansToDegrees(Mount.GetRotation().AngularDistance(Back->Mount.GetRotation())));
+        const double Now = Session.GetWorld()->GetTimeSeconds();
+        if (Back->SampleStart < 0.) { Back->SampleStart = Now; }
+        if (Now - Back->SampleStart < .45) { return false; }
+        Send(Session, EKeys::W, IE_Released);
+        AddInfo(FString::Printf(TEXT("Sheathed travel: capsule-relative movement %.2f cm/%.2f deg; spine-relative drift %.2f cm/%.2f deg"),
+            Back->MaxRootDisplacement, Back->MaxRootAngle, Back->MaxMountDrift, Back->MaxMountAngle));
+        TestTrue(TEXT("Back sword changes pose with the animated torso"), Back->MaxRootDisplacement > 1. || Back->MaxRootAngle > 3.);
+        TestTrue(TEXT("Back sword stays rigidly mounted to the spine"), Back->MaxMountDrift < 1. && Back->MaxMountAngle < 1.);
+        Session.Player->GetCharacterMovement()->StopMovementImmediately();
+        Session.Player->SetActorTransform(Back->Start, false, nullptr, ETeleportType::TeleportPhysics);
+        return true;
+    });
     Press(EKeys::R);
     Wait(TEXT("draw sword and prepare a hostile"), [this, Run, SpawnTarget](AFFRegionSession& Session, UFFCombatComponent& Combat)
     {
@@ -292,6 +341,92 @@ bool FFFExplorationCombatPlayTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("Exploration never started a designated encounter"), Session.Mine->IsFighting());
         return true;
     });
+    // Compare running into a light cut and a planted heavy thrust on clear ground.
+    // Hold actual travel input through windup, contact and recovery; don't move the
+    // capsule or sample an animation manually during either attack.
+    struct FAttackTravelProbe
+    {
+        FVector Start = FVector::ZeroVector;
+        FVector ActiveStart = FVector::ZeroVector;
+        double IncomingSpeed = 0.;
+        double FirstWindupSpeed = 0.;
+        double MinActiveSpeed = TNumericLimits<double>::Max();
+        double MaxActiveSpeed = 0.;
+        double MaxRecoverySpeed = 0.;
+        double ActiveDistance = 0.;
+        bool bStarted = false;
+        bool bActive = false;
+        bool bRecovery = false;
+    };
+    for (const bool bHeavy : {false, true})
+    {
+        const auto Travel = MakeShared<FAttackTravelProbe>();
+        const FKey Attack = bHeavy ? EKeys::MiddleMouseButton : EKeys::LeftMouseButton;
+        Wait(TEXT("reset movement test in empty meadow"), [Send](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            if (!Combat.IsIdle()) { return false; }
+            Combat.ResetCombat();
+            Session.Player->GetCharacterMovement()->StopMovementImmediately();
+            Session.Player->SetActorLocationAndRotation(FVector(1000., 0., 100.), FRotator(0., 90., 0.),
+                false, nullptr, ETeleportType::TeleportPhysics);
+            Session.PC->SetControlRotation(FRotator(0., 90., 0.));
+            Send(Session, EKeys::W, IE_Pressed);
+            return true;
+        });
+        Wait(TEXT("run into the attack"), [Travel, Send, Attack](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            const double Speed = Session.Player->GetVelocity().Size2D();
+            if (!Combat.IsIdle() || !Session.Player->GetCharacterMovement()->IsMovingOnGround() || Speed < 450.) { return false; }
+            Travel->Start = Session.Player->GetActorLocation();
+            Travel->IncomingSpeed = Speed;
+            Send(Session, Attack, IE_Pressed);
+            return true;
+        });
+        Wait(TEXT("measure attack travel and recovery"), [this, Travel, Send, Attack, bHeavy](AFFRegionSession& Session, UFFCombatComponent& Combat)
+        {
+            const double Speed = Session.Player->GetVelocity().Size2D();
+            const FVector Location = Session.Player->GetActorLocation();
+            if (Combat.IsAttacking() && !Travel->bStarted)
+            {
+                Travel->bStarted = true;
+                Travel->FirstWindupSpeed = Speed;
+                TestEqual(TEXT("Requested attack selected"), Combat.IsHeavyAttack(), bHeavy);
+                Send(Session, Attack, IE_Released);
+            }
+            if (Combat.GetPhase() == EFFCombatPhase::Active)
+            {
+                if (!Travel->bActive) { Travel->ActiveStart = Location; }
+                Travel->bActive = true;
+                Travel->MinActiveSpeed = FMath::Min(Travel->MinActiveSpeed, Speed);
+                Travel->MaxActiveSpeed = FMath::Max(Travel->MaxActiveSpeed, Speed);
+                Travel->ActiveDistance = FVector::Dist2D(Travel->ActiveStart, Location);
+            }
+            if (Combat.GetPhase() == EFFCombatPhase::Recovery)
+            {
+                Travel->bRecovery = true;
+                Travel->MaxRecoverySpeed = FMath::Max(Travel->MaxRecoverySpeed, Speed);
+            }
+            if (!Travel->bStarted || !Combat.IsIdle() || Speed < 400.) { return false; }
+            Send(Session, EKeys::W, IE_Released);
+            AddInfo(FString::Printf(TEXT("%s attack travel: approach %.1f, entry %.1f, active %.1f–%.1f, recovery %.1f cm/s; contact travel %.1f cm; overall %.1f cm"),
+                bHeavy ? TEXT("Heavy") : TEXT("Light"), Travel->IncomingSpeed, Travel->FirstWindupSpeed, Travel->MinActiveSpeed,
+                Travel->MaxActiveSpeed, Travel->MaxRecoverySpeed, Travel->ActiveDistance, FVector::Dist2D(Travel->Start, Location)));
+            TestTrue(TEXT("The attack retains approach momentum during entry"), Travel->FirstWindupSpeed > .5 * Travel->IncomingSpeed);
+            TestTrue(TEXT("The full attack and recovery were observed"), Travel->bActive && Travel->bRecovery);
+            if (bHeavy)
+            {
+                TestTrue(TEXT("Heavy attack brakes into a planted strike before the end of contact"),
+                    Travel->MaxActiveSpeed < 150. && Travel->ActiveDistance < 15. && Travel->MinActiveSpeed < 30.);
+            }
+            else
+            {
+                TestTrue(TEXT("Light contact keeps moving with held input"), Travel->MinActiveSpeed > 80. && Travel->ActiveDistance > 5.);
+            }
+            TestTrue(TEXT("Held travel resumes during attack recovery"), Travel->MaxRecoverySpeed > 220.);
+            Session.Player->GetCharacterMovement()->StopMovementImmediately();
+            return true;
+        });
+    }
     AddCommand(new FFunctionLatentCommand([RemoveTarget]() { RemoveTarget(); return true; }));
     return true;
 }

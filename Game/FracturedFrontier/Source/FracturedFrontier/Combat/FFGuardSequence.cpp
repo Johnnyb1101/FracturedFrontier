@@ -448,17 +448,40 @@ float UFFGuardSequence::GetPlayLength() const
     return Guard ? Guard->GetPlayLength() : 0.f;
 }
 
-void UFFGuardSequence::Advance(const FVector& LocalVelocity, float DeltaSeconds, bool bNewGuard,
-    EFFBucklerReaction Reaction, float ReactionAge, float RaiseWeight, bool bMovingCarry)
+UFFGuardSequence::FStride UFFGuardSequence::SnapshotStride() const
 {
-    const float Speed = LocalVelocity.Size2D();
     FScopeLock Lock(&StrideLock);
-    if (bNewGuard) { Stride = FStride(); }
+    return Stride;
+}
+
+void UFFGuardSequence::AdvanceAttack(const FVector& LocalVelocity, float DeltaSeconds, const UFFGuardSequence* Previous)
+{
+    const FStride Entry = Previous ? Previous->SnapshotStride() : FStride();
+    FScopeLock Lock(&StrideLock);
+    if (Previous) { Stride = Entry; }
+    Stride.bAttack = true;
+    Stride.CarryWeight = 0.f;
+    UpdateStride(LocalVelocity, DeltaSeconds);
+}
+
+void UFFGuardSequence::Advance(const FVector& LocalVelocity, float DeltaSeconds, bool bNewGuard,
+    EFFBucklerReaction Reaction, float ReactionAge, float RaiseWeight, bool bMovingCarry, const UFFGuardSequence* Previous)
+{
+    const FStride Entry = Previous ? Previous->SnapshotStride() : FStride();
+    FScopeLock Lock(&StrideLock);
+    if (bNewGuard) { Stride = Entry; }
+    Stride.bAttack = false;
     Stride.Reaction = Reaction;
     Stride.ReactionAge = ReactionAge;
     Stride.RaiseWeight = RaiseWeight;
-    Stride.Weight = FMath::FInterpConstantTo(Stride.Weight, FMath::Clamp(Speed / 120.f, 0.f, 1.f), DeltaSeconds, 10.f);
     Stride.CarryWeight = bMovingCarry ? 1.f - FMath::SmoothStep(0.f, 1.f, RaiseWeight) : 0.f;
+    UpdateStride(LocalVelocity, DeltaSeconds);
+}
+
+void UFFGuardSequence::UpdateStride(const FVector& LocalVelocity, float DeltaSeconds)
+{
+    const float Speed = LocalVelocity.Size2D();
+    Stride.Weight = FMath::FInterpConstantTo(Stride.Weight, FMath::Clamp(Speed / 120.f, 0.f, 1.f), DeltaSeconds, 10.f);
     if (Speed < 1.f) { return; }
 
     Stride.ForwardLean = 7.f * FMath::SmoothStep(250.f, 750.f, Speed)
@@ -476,7 +499,7 @@ void UFFGuardSequence::Advance(const FVector& LocalVelocity, float DeltaSeconds,
     };
     const float Distance = FMath::Lerp(ClipSpeed * Length,
         FMath::Lerp(WalkDistance(Stride.Sector), WalkDistance(Next), Stride.DirectionAlpha),
-        Stride.WalkWeight * Stride.CarryWeight);
+        Stride.bAttack ? Stride.WalkWeight : Stride.WalkWeight * Stride.CarryWeight);
     // Two jog loops (six strides) wrap cleanly for both walk lengths.
     Stride.Phase = FMath::Fmod(Stride.Phase + Speed * DeltaSeconds / Distance, 2.f);
 }
@@ -484,11 +507,7 @@ void UFFGuardSequence::Advance(const FVector& LocalVelocity, float DeltaSeconds,
 void UFFGuardSequence::GetAnimationPose(FAnimationPoseData& Output, const FAnimExtractContext& Context) const
 {
     // Animation evaluation can run on a worker. Snapshot the inputs before decompressing any clips.
-    FStride Frame;
-    {
-        FScopeLock Lock(&StrideLock);
-        Frame = Stride;
-    }
+    const FStride Frame = SnapshotStride();
     Guard->GetAnimationPose(Output, Context);
     if (bBucklerGuard)
     {
@@ -522,7 +541,7 @@ void UFFGuardSequence::GetAnimationPose(FAnimationPoseData& Output, const FAnimE
     const auto FootRoot = Find(TEXT("ik_foot_root"));
     if (!Pelvis.IsValid() || !Spine.IsValid() || Pose.GetParentBoneIndex(Spine) != Pelvis) { return; }
 
-    const float WalkWeight = Frame.WalkWeight * Frame.CarryWeight;
+    const float WalkWeight = Frame.bAttack ? Frame.WalkWeight : Frame.WalkWeight * Frame.CarryWeight;
     auto SampleDirection = [&](int32 Sector, FCompactPose& Result)
     {
         const float JogOffset = Sector >= 2 && Sector <= 5 ? 1.f / 6.f : 0.f;
@@ -561,6 +580,19 @@ void UFFGuardSequence::GetAnimationPose(FAnimationPoseData& Output, const FAnimE
         if (bLeg || bFootTarget) { Pose[Index].BlendWith(Travel[Index], Frame.Weight); }
     }
     Pose[Spine].SetRotation(Pose[Pelvis].GetRotation().Inverse() * GuardRotation);
+    if (Frame.bAttack)
+    {
+        // The attack owns the entire upper body. Move its independent hand
+        // targets by the same displacement as the base of the spine.
+        const FVector Shift = ComponentPose(Pose, Spine).GetLocation() - SpineBefore;
+        const auto HandRoot = Find(TEXT("ik_hand_root"));
+        if (HandRoot.IsValid() && Pose.GetParentBoneIndex(HandRoot).IsValid())
+        {
+            const FTransform Parent = ComponentPose(Pose, Pose.GetParentBoneIndex(HandRoot));
+            Pose[HandRoot].AddToTranslation(Parent.InverseTransformVector(Shift));
+        }
+        return;
+    }
     if (Frame.CarryWeight > KINDA_SMALL_NUMBER)
     {
         // Hip travel has already shifted both hands. Include that shift in their

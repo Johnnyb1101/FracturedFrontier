@@ -88,6 +88,7 @@ void AFFDuelArena::BeginPlay()
     PlayerCombat = Equip(*Player.Get(), false);
     AddTickPrerequisiteActor(PC.Get());
     PlayerCombat->AddTickPrerequisiteActor(this);
+    PlayerCombat->AddTickPrerequisiteComponent(Player->GetCharacterMovement());
     UFFRollPresentation::Create(*PlayerCombat);
     EnemyCombat = Equip(*Enemy.Get(), true);
     EnemyCombat->AddTickPrerequisiteComponent(PlayerCombat);
@@ -358,11 +359,7 @@ void AFFDuelArena::Tick(float DeltaSeconds)
         }
     }
     Player->GetCharacterMovement()->bOrientRotationToMovement = Round != EFFDuelState::Fighting;
-    if (!PlayerCombat->AllowsMovement())
-    {
-        Player->ConsumeMovementInputVector();
-        Player->StopJumping();
-    }
+    PlayerCombat->ApplyMovementLimits();
 
     FeedbackTime -= DeltaSeconds;
     HUDDelay -= DeltaSeconds;

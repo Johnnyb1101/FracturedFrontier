@@ -478,6 +478,7 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         : EFFBucklerReaction::None;
     const auto* Fighter = Cast<ACharacter>(GetOwner());
     const bool bGrounded = Fighter && Fighter->GetCharacterMovement()->IsMovingOnGround();
+    const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
     if (!bBuckler || (Phase != EFFCombatPhase::Guard && Phase != EFFCombatPhase::Idle))
     {
         BucklerRaise = 0.f;
@@ -491,9 +492,8 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
             // release, so the arm travels rather than snapping between wrists.
             BucklerRaise = FMath::FInterpConstantTo(BucklerRaise, bRaised ? 1.f : 0.f, DeltaTime,
                 bRaised ? 8.5f : 6.f);
-            const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
             BucklerGuardPose->Advance(Velocity, DeltaTime, CurrentPose != BucklerGuardPose, Reaction,
-                BucklerReactionAge, BucklerRaise, bGrounded);
+                BucklerReactionAge, BucklerRaise, bGrounded, AttackPose);
         }
         Pose = BucklerGuardPose;
         Sample = 0.f;
@@ -565,7 +565,6 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         if (!GuardPose) { GuardPose = UFFGuardSequence::Create(this); }
         if (GuardPose)
         {
-            const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
             GuardPose->Advance(Velocity, DeltaTime, CurrentPose != GuardPose);
         }
         Pose = GuardPose;
@@ -589,9 +588,8 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
             }
             else
             {
-                const FVector Velocity = GetOwner()->GetActorQuat().UnrotateVector(GetOwner()->GetVelocity());
                 CarryPose->Advance(Velocity, DeltaTime, CurrentPose != CarryPose,
-                    EFFBucklerReaction::None, 0.f, 0.f, true);
+                    EFFBucklerReaction::None, 0.f, 0.f, true, AttackPose);
                 Pose = CarryPose;
             }
             Sample = 0.f;
@@ -600,6 +598,18 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
     }
 
     if (!Combat->IsAttacking() && (Phase != EFFCombatPhase::Idle || !Pose)) { SettleTime = 0.f; }
+    // Keep the clip identity for authored link timing. Each montage gets its
+    // own immutable source clip so the outgoing one can still blend out.
+    const UFFGuardSequence* PreviousStride = nullptr;
+    if (Pose != CurrentPose)
+    {
+        PreviousStride = AttackPose ? AttackPose.Get() : Cast<UFFGuardSequence>(CurrentPose.Get());
+        // An idle follow-up can continue straight into windup on the same clip.
+        auto* Strike = !bEnemy && (Combat->IsAttacking() || Phase == EFFCombatPhase::Idle)
+            ? Cast<UAnimSequence>(Pose) : nullptr;
+        AttackPose = Strike ? UFFGuardSequence::Create(this, Strike) : nullptr;
+    }
+    if (AttackPose) { AttackPose->AdvanceAttack(bGrounded ? Velocity : FVector::ZeroVector, DeltaTime, PreviousStride); }
     if (Pose != CurrentPose || (Pose && !Animation->GetActiveInstanceForMontage(CurrentMontage)))
     {
         const bool bLinked = CurrentPose && Pose &&
@@ -618,7 +628,8 @@ void UFFDuelPresentation::UpdateMontage(EFFCombatPhase Phase, float Progress, fl
         CurrentMontage = nullptr;
         if (Pose)
         {
-            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Pose, DefaultSlot, bLinked ? LinkBlend : .09f, .11f);
+            UAnimSequenceBase* Source = AttackPose ? AttackPose.Get() : Pose;
+            CurrentMontage = Animation->PlaySlotAnimationAsDynamicMontage(Source, DefaultSlot, bLinked ? LinkBlend : .09f, .11f);
             if (CurrentMontage)
             {
                 if (FAnimMontageInstance* Instance = Animation->GetActiveInstanceForMontage(CurrentMontage))
