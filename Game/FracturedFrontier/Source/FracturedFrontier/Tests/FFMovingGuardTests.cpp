@@ -374,9 +374,13 @@ bool FFFMovingCarryPoseTest::RunTest(const FString& Parameters)
         const FVector SwordGrip = Idle[RightHand].GetRotation().RotateVector(FVector(-.8, 0., .6));
         const FVector Palm = FMath::Lerp(Idle[RightHand].GetLocation(), Idle[RightFingers].GetLocation(), .57);
         const FVector Tip = Palm + SwordGrip * 125.;
-        TestTrue(TEXT("The sword points down and outward with room above the planted shoes"),
-            SwordGrip.X < -.75 && SwordGrip.Z < -.25 && SwordGrip.Z > -.55
-            && Tip.Z > FMath::Min(Idle[LeftFoot].GetLocation().Z, Idle[RightFoot].GetLocation().Z));
+        const double Clearance = Tip.Z - FMath::Max(Idle[LeftFoot].GetLocation().Z, Idle[RightFoot].GetLocation().Z);
+        const double DownAngle = FMath::RadiansToDegrees(FMath::Atan2(-SwordGrip.Z, SwordGrip.Size2D()));
+        AddInfo(FString::Printf(TEXT("Relaxed %s sword: mesh heading %s, downward angle %.2f deg, clearance above shoes %.2f cm"),
+            bBuckler ? TEXT("buckler") : TEXT("sword-only"), *SwordGrip.ToString(), DownAngle, Clearance));
+        TestTrue(TEXT("The sword points straight ahead and 30–35 degrees down, clear of the planted shoes"),
+            FMath::Abs(SwordGrip.X) < .05 && SwordGrip.Y > .80 && DownAngle >= 30. && DownAngle <= 35.
+            && Clearance > 5.);
         const auto OffsetMatches = [&](const TArray<FTransform>& Pose, EBone Bone, EBone Parent)
         {
             return Pose[Bone].GetRelativeTransform(Pose[Parent]).Equals(

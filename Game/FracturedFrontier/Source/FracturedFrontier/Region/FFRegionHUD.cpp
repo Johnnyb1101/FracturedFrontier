@@ -1,13 +1,166 @@
 #include "Region/FFRegionHUD.h"
 
+#include "Blueprint/WidgetLayoutLibrary.h"
+#include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Components/Border.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/TextBlock.h"
 #include "Homestead/FFHomestead.h"
 
+namespace
+{
+    constexpr float TrailInset = 28.f;
+    constexpr float TrailTop = 15.f;
+    constexpr float TrailRowGap = 7.f;
+    constexpr float TrailTitleInset = 35.f;
+
+    FString KeepBearingPhrasesTogether(const FString& Bearing)
+    {
+        if (!Bearing.Contains(TEXT("   ")))
+        {
+            return Bearing;
+        }
+
+        // The session separates phrases with padding. Keep compact labels like
+        // "Stamina 100" and "R Sheathe" together without matching their words.
+        FString DisplayText = Bearing;
+        for (int32 Index = 1; Index < DisplayText.Len() - 1; ++Index)
+        {
+            if (DisplayText[Index] == TEXT(' ') && !FChar::IsWhitespace(Bearing[Index - 1])
+                && !FChar::IsWhitespace(Bearing[Index + 1]))
+            {
+                DisplayText[Index] = TEXT('\u00a0');
+            }
+        }
+        return DisplayText;
+    }
+}
+
+void UFFRegionHUD::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+
+    // Keep the Blueprint's authored colors, text styles, and root visibility rules.
+    auto* Shade = WidgetTree->FindWidget<UBorder>(TEXT("TrailShade"));
+    auto* Edge = WidgetTree->FindWidget<UBorder>(TEXT("TrailEdge"));
+    TrailTitle = WidgetTree->FindWidget<UTextBlock>(TEXT("RegionName"));
+    auto* Root = Shade ? Cast<UCanvasPanel>(Shade->GetParent()) : nullptr;
+    auto* ShadeSlot = Shade ? Cast<UCanvasPanelSlot>(Shade->Slot) : nullptr;
+    auto* EdgeSlot = Edge ? Cast<UCanvasPanelSlot>(Edge->Slot) : nullptr;
+    if (!Root || !ShadeSlot || !EdgeSlot || Shade->HasAnyChildren() || Edge->GetParent() != Root || !TrailTitle ||
+        TrailTitle->GetParent() != Root || Objective->GetParent() != Root ||
+        Direction->GetParent() != Root || Weather->GetParent() != Root)
+    {
+        return;
+    }
+
+    const FAnchorData Layout = ShadeSlot->GetLayout();
+    const FVector2D Origin = ShadeSlot->GetPosition();
+    const int32 ZOrder = ShadeSlot->GetZOrder();
+    TrailMaxWidth = static_cast<float>(ShadeSlot->GetSize().X);
+
+    auto* Card = WidgetTree->ConstructWidget<USizeBox>();
+    TrailCard = Card;
+    Card->SetVisibility(ESlateVisibility::HitTestInvisible);
+    auto* CardSlot = Root->AddChildToCanvas(Card);
+    CardSlot->SetLayout(Layout);
+    CardSlot->SetAutoSize(true);
+    CardSlot->SetZOrder(ZOrder);
+
+    auto* Layers = WidgetTree->ConstructWidget<UOverlay>();
+    Card->SetContent(Layers);
+    auto* Backing = Layers->AddChildToOverlay(Shade);
+    Backing->SetHorizontalAlignment(HAlign_Fill);
+    Backing->SetVerticalAlignment(VAlign_Fill);
+
+    auto* Accent = WidgetTree->ConstructWidget<USizeBox>();
+    Accent->SetWidthOverride(static_cast<float>(EdgeSlot->GetSize().X));
+    Accent->SetContent(Edge);
+    auto* AccentSlot = Layers->AddChildToOverlay(Accent);
+    AccentSlot->SetHorizontalAlignment(HAlign_Left);
+    AccentSlot->SetVerticalAlignment(VAlign_Fill);
+
+    auto* Rows = WidgetTree->ConstructWidget<UVerticalBox>();
+    Shade->SetContent(Rows);
+    Shade->SetHorizontalAlignment(HAlign_Fill);
+    Shade->SetVerticalAlignment(VAlign_Fill);
+    Shade->SetPadding(FMargin(TrailInset, TrailTop));
+
+    auto* TitleRow = WidgetTree->ConstructWidget<UOverlay>();
+    Rows->AddChildToVerticalBox(TitleRow);
+    auto* SealLayer = WidgetTree->ConstructWidget<UCanvasPanel>();
+    auto* SealLayerSlot = TitleRow->AddChildToOverlay(SealLayer);
+    SealLayerSlot->SetHorizontalAlignment(HAlign_Fill);
+    SealLayerSlot->SetVerticalAlignment(VAlign_Fill);
+    for (const TCHAR* Name : {TEXT("SmallSeal"), TEXT("SmallSealInset")})
+    {
+        UWidget* Seal = WidgetTree->FindWidget(FName(Name));
+        auto* OldSlot = Seal ? Cast<UCanvasPanelSlot>(Seal->Slot) : nullptr;
+        if (!OldSlot || Seal->GetParent() != Root)
+        {
+            continue;
+        }
+        FAnchorData SealLayout = OldSlot->GetLayout();
+        SealLayout.Offsets.Left -= Origin.X + TrailInset;
+        SealLayout.Offsets.Top -= Origin.Y + TrailTop;
+        SealLayout.Anchors = FAnchors(0.f);
+        SealLayer->AddChildToCanvas(Seal)->SetLayout(SealLayout);
+    }
+    auto* TitleSlot = TitleRow->AddChildToOverlay(TrailTitle);
+    TitleSlot->SetPadding(FMargin(TrailTitleInset, 0.f, 0.f, 0.f));
+    TitleSlot->SetHorizontalAlignment(HAlign_Fill);
+
+    for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+    {
+        auto* RowSlot = Rows->AddChildToVerticalBox(Row);
+        RowSlot->SetPadding(FMargin(0.f, TrailRowGap, 0.f, 0.f));
+        RowSlot->SetHorizontalAlignment(HAlign_Fill);
+    }
+    for (UTextBlock* Row : {TrailTitle.Get(), Objective.Get(), Direction.Get(), Weather.Get()})
+    {
+        Row->SetAutoWrapText(false);
+        Row->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+    }
+
+    UpdateTrailWidth();
+}
+
+void UFFRegionHUD::UpdateTrailWidth()
+{
+    if (!TrailCard)
+    {
+        return;
+    }
+
+    // The card uses its designed width when space permits. On narrower screens
+    // cap it within the left portion of the viewport and give the excess to wrapping.
+    const float Scale = FMath::Max(UWidgetLayoutLibrary::GetViewportScale(this), UE_SMALL_NUMBER);
+    const double ViewportWidth = UWidgetLayoutLibrary::GetViewportSize(this).X / Scale;
+    const double Left = CastChecked<UCanvasPanelSlot>(TrailCard->Slot)->GetPosition().X;
+    const float Width = ViewportWidth > 0.0
+        ? static_cast<float>(FMath::Clamp(ViewportWidth * .45 - Left, 1.0, static_cast<double>(TrailMaxWidth)))
+        : TrailMaxWidth;
+    if (FMath::IsNearlyEqual(Width, TrailCard->GetWidthOverride()))
+    {
+        return;
+    }
+
+    TrailCard->SetWidthOverride(Width);
+    const float TextWidth = FMath::Max(1.f, Width - 2.f * TrailInset);
+    TrailTitle->SetWrapTextAt(FMath::Max(1.f, TextWidth - TrailTitleInset));
+    for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+    {
+        Row->SetWrapTextAt(TextWidth);
+    }
+}
+
 #if UE_BUILD_DEVELOPMENT
-#include "Blueprint/WidgetTree.h"
 
 void UFFRegionHUD::PracticePanel(bool bShow, bool bInPractice, bool bFighting,
     const FString& SwordName, bool bBuckler, const FString& Note)
@@ -140,8 +293,17 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
     Write(Effects, View.Effects);
     Write(Supplies, View.Supplies);
     Write(Objective, View.Goal);
-    Write(Direction, View.Bearing);
+    Write(Direction, TrailCard ? KeepBearingPhrasesTogether(View.Bearing) : View.Bearing);
     Write(Weather, View.Conditions);
+    if (TrailCard)
+    {
+        UpdateTrailWidth();
+        for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+        {
+            Row->SetVisibility(Row->GetText().IsEmpty() ? ESlateVisibility::Collapsed
+                : ESlateVisibility::HitTestInvisible);
+        }
+    }
     Write(Interaction, View.Hint);
     Write(Notice, View.Feedback);
     auto Row = [&](EFFItem Type, UTextBlock* Pack, UTextBlock* Forge, UTextBlock* Chest)
