@@ -193,6 +193,7 @@ void AFFRegionSession::QueueKey(FKey Key)
 void AFFRegionSession::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    SaveWarningTime = FMath::Max(0.f, SaveWarningTime - DeltaSeconds);
     if (ManualSave.IsReady()) { FinishManualSave(); }
     if (!bReady || !Player.IsValid() || !State.IsValid() || !PC.IsValid() || !IsValid(Forge) || !IsValid(Deposit))
     {
@@ -879,6 +880,14 @@ void AFFRegionSession::ReportSave(bool bRecovery, const FString& Snapshot)
     UE_LOG(LogFFRegion, Display, TEXT("%s | %s"), bRecovery ? TEXT("Saved copy") : TEXT("Saved"), *Snapshot);
 }
 
+void AFFRegionSession::ReportManualSaveFailure()
+{
+    Notify(TEXT("Could not verify the save"));
+    // Other notifications can replace Feedback before the next load request.
+    SaveWarningTime = FeedbackTime;
+    ConfirmLoadKey = FKey();
+}
+
 void AFFRegionSession::FinishManualSave()
 {
     if (!HasPendingManualSave()) { return; }
@@ -886,11 +895,12 @@ void AFFRegionSession::FinishManualSave()
     {
         // Only a verified K can switch checkpoints away from a loaded recovery copy.
         if (!bSavingRecovery) { bCheckpointRecovery = false; }
+        SaveWarningTime = 0.f;
         ReportSave(bSavingRecovery, PendingSaveLog);
     }
     else
     {
-        Notify(TEXT("Could not verify the save"));
+        ReportManualSaveFailure();
         UE_LOG(LogFFRegion, Warning, TEXT("Manual save verification failed for %s"), *GetSlot(bSavingRecovery));
     }
     PendingSaveLog.Reset();
@@ -945,7 +955,8 @@ bool AFFRegionSession::Save(bool bRecovery, bool bManual)
         Notify(bRecovery ? TEXT("Recovery slot unavailable. Try O to load.") : TEXT("Load with L before saving. Existing files preserved."));
         break;
     default:
-        Notify(TEXT("Could not verify the save"));
+        if (bManual && Result == FFRegionSave::EResult::WriteFailed) { ReportManualSaveFailure(); }
+        else { Notify(TEXT("Could not verify the save")); }
         break;
     }
     return false;
@@ -955,6 +966,16 @@ void AFFRegionSession::Load(bool bRecovery)
 {
     if (JourneySuspended() || Mine->IsBusy()) { return; }
     FinishManualSave();
+    const FKey LoadKey = bRecovery ? EKeys::O : EKeys::L;
+    if (SaveWarningTime > 0.f && ConfirmLoadKey != LoadKey)
+    {
+        ConfirmLoadKey = LoadKey;
+        TransitionFrame = GFrameCounter; // Require a separate input frame to confirm.
+        Notify(bRecovery ? TEXT("Save unverified. Press O again to load.")
+            : TEXT("Save unverified. Press L again to load."));
+        FeedbackTime = SaveWarningTime; // The prompt expires with the original warning.
+        return;
+    }
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);
@@ -994,6 +1015,7 @@ void AFFRegionSession::Load(bool bRecovery)
         Notify(TEXT("Could not restore this journey"));
         return;
     }
+    SaveWarningTime = 0.f;
     bBellPending = bWaitingToLand = false;
     bCheckpointRecovery = bRecovery;
     Progress = Record.Progress;

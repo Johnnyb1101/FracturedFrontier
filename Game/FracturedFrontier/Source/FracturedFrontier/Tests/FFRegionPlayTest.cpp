@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "CoreGlobals.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FracturedFrontierCharacter.h"
@@ -282,6 +283,74 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Rejected recovery preserves the world ID"), Session.WorldId, Run->WorldId);
         TestTrue(TEXT("Rejected recovery preserves the trail position"), Session.Player->GetActorLocation().Equals(Run->SavedPosition, 5.));
         TestTrue(TEXT("Rejected recovery preserves inventory"), Session.State->GetInventory() == Run->SavedInventory);
+        return true;
+    });
+
+    auto WaitForInput = [Wait](const FString& Description, FCheck Check)
+    {
+        Wait(Description, [Check = MoveTemp(Check)](AFFRegionSession& Session)
+        {
+            return Session.TransitionFrame != GFrameCounter && Check(Session);
+        });
+    };
+    WaitForInput(TEXT("warn before loading the journey"), [this](AFFRegionSession& Session)
+    {
+        // Start with checkpoint routing in a recovery copy so an unintended L load is observable.
+        Session.bCheckpointRecovery = true;
+        Session.ReportManualSaveFailure();
+        TestEqual(TEXT("The save warning starts with a 3.5 second window"), Session.SaveWarningTime, 3.5f);
+        Session.HandleKey(EKeys::L);
+        TestEqual(TEXT("First L asks for confirmation"), Session.Feedback,
+            FString(TEXT("Save unverified. Press L again to load.")));
+        Session.HandleKey(EKeys::L);
+        TestEqual(TEXT("Same-frame L leaves the warning visible"), Session.Feedback,
+            FString(TEXT("Save unverified. Press L again to load.")));
+        TestTrue(TEXT("Blocked L preserves recovery checkpoint routing"), Session.bCheckpointRecovery);
+        return true;
+    });
+    WaitForInput(TEXT("switch the confirmation to the recovery copy"), [this](AFFRegionSession& Session)
+    {
+        Session.HandleKey(EKeys::O);
+        TestEqual(TEXT("Switching to O requires its own confirmation"), Session.Feedback,
+            FString(TEXT("Save unverified. Press O again to load.")));
+        return true;
+    });
+    WaitForInput(TEXT("confirm the recovery load in a later frame"), [this](AFFRegionSession& Session)
+    {
+        Session.HandleKey(EKeys::O);
+        TestTrue(TEXT("A later O reaches the recovery position check"), Session.Feedback.StartsWith(TEXT("Saved location is blocked")));
+        TestTrue(TEXT("Rejected O preserves recovery checkpoint routing"), Session.bCheckpointRecovery);
+        return true;
+    });
+    WaitForInput(TEXT("verify a manual save retry"), [this](AFFRegionSession& Session)
+    {
+        Session.ReportManualSaveFailure();
+        Session.HandleKey(EKeys::K);
+        if (TestTrue(TEXT("K starts a manual retry"), Session.HasPendingManualSave()))
+        {
+            Session.FinishManualSave();
+            TestEqual(TEXT("The manual retry is verified"), Session.Feedback, FString(TEXT("Journey saved")));
+            TestEqual(TEXT("A verified retry clears the warning"), Session.SaveWarningTime, 0.f);
+            TestFalse(TEXT("Verified K restores primary checkpoint routing"), Session.bCheckpointRecovery);
+        }
+        return true;
+    });
+    WaitForInput(TEXT("start a new warning and let it expire"), [](AFFRegionSession& Session)
+    {
+        Session.ReportManualSaveFailure();
+        Session.HandleKey(EKeys::O);
+        // Let the next real tick expire the warning without waiting for the whole window.
+        Session.SaveWarningTime = .001f;
+        return true;
+    });
+    WaitForInput(TEXT("load after the warning expires"), [this](AFFRegionSession& Session)
+    {
+        if (Session.SaveWarningTime > 0.f)
+        {
+            return false;
+        }
+        Session.HandleKey(EKeys::L);
+        TestEqual(TEXT("After expiry L loads without confirmation"), Session.Feedback, FString(TEXT("Journey restored")));
         return true;
     });
 
