@@ -22,6 +22,14 @@ public:
 	UPROPERTY(EditInstanceOnly, Category = "Workshop", meta = (ClampMin = "0", ClampMax = "7"))
 	int32 SiteId = 0;
 
+	// Authored appearances use the existing ground origin and workshop collision.
+	// Both meshes are required to replace the generated presentation.
+	UPROPERTY(EditInstanceOnly, Category = "Workshop|Appearance")
+	TObjectPtr<UStaticMesh> AvailableMesh;
+
+	UPROPERTY(EditInstanceOnly, Category = "Workshop|Appearance")
+	TObjectPtr<UStaticMesh> UnavailableMesh;
+
 	TDelegate<EFFInteractionResult(AFFPlayerState&, AFFWorkshopSite&)> OnUse;
 
 	// The controller owns the interaction rules. This changes the site's presentation.
@@ -64,5 +72,7 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> UnavailableVisuals;
 
 	int32 BuiltSiteId = INDEX_NONE;
+	TWeakObjectPtr<UStaticMesh> BuiltAvailableMesh;
+	TWeakObjectPtr<UStaticMesh> BuiltUnavailableMesh;
 	bool bAvailable = true;
 };

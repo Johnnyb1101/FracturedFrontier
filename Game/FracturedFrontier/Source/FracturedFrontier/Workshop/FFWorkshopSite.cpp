@@ -348,7 +348,8 @@ void AFFWorkshopSite::PostRegisterAllComponents()
 
 void AFFWorkshopSite::RebuildPresentation()
 {
-	if (BuiltSiteId == SiteId && !Visuals.IsEmpty() && IsValid(Visuals[0]))
+	if (BuiltSiteId == SiteId && BuiltAvailableMesh.Get() == AvailableMesh.Get()
+		&& BuiltUnavailableMesh.Get() == UnavailableMesh.Get() && !Visuals.IsEmpty() && IsValid(Visuals[0]))
 	{
 		return;
 	}
@@ -363,6 +364,8 @@ void AFFWorkshopSite::RebuildPresentation()
 	AvailableVisuals.Reset();
 	UnavailableVisuals.Reset();
 	BuiltSiteId = SiteId;
+	BuiltAvailableMesh = AvailableMesh.Get();
+	BuiltUnavailableMesh = UnavailableMesh.Get();
 
 	FSiteGeometry Site;
 	FVector AimHalfExtent(55, 56, 67);
@@ -408,7 +411,10 @@ void AFFWorkshopSite::RebuildPresentation()
 		Part.CreationMethod = EComponentCreationMethod::UserConstructionScript;
 		Part.SetupAttachment(RootComponent);
 		Part.SetStaticMesh(Shape);
-		Part.SetMaterial(0, Material);
+		if (Material)
+		{
+			Part.SetMaterial(0, Material);
+		}
 		Part.SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Part.SetGenerateOverlapEvents(false);
 		Part.SetCanEverAffectNavigation(false);
@@ -423,6 +429,16 @@ void AFFWorkshopSite::RebuildPresentation()
 		}
 		Part.RegisterComponent();
 	};
+
+	if (AvailableMesh && UnavailableMesh && !Site.Batches.IsEmpty())
+	{
+		RegisterPart(*NewObject<UStaticMeshComponent>(this, NAME_None, PartFlags),
+			AvailableMesh.Get(), nullptr, EPresence::Available);
+		RegisterPart(*NewObject<UStaticMeshComponent>(this, NAME_None, PartFlags),
+			UnavailableMesh.Get(), nullptr, EPresence::Unavailable);
+		SetAvailable(bAvailable);
+		return;
+	}
 
 	TMap<uint32, UMaterialInstanceDynamic*> Materials;
 	for (const FShapeBatch& Batch : Site.Batches)
