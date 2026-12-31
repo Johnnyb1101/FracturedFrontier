@@ -334,6 +334,10 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
     Press(EKeys::K);
     Wait(TEXT("save and reopen the completed home"), [this, Run, Map](AFFRegionSession& Session)
     {
+        if (Session.HasPendingManualSave())
+        {
+            return false;
+        }
         if (!TestTrue(TEXT("K saved a readable completed home"), FFRegionSave::Load(Run->Slot, Run->Saved) == FFRegionSave::EResult::Success))
         {
             Run->bFailed = true;

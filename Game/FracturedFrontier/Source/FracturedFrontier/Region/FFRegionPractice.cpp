@@ -63,6 +63,7 @@ void AFFRegionSession::PracticeKey(FKey Key)
                 return;
             }
         }
+        FinishManualSave();
         PracticeNote.Reset();
         SetPracticeMenu(true);
         return;
