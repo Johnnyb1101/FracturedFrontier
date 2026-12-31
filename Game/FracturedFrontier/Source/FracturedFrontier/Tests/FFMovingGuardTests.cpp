@@ -530,4 +530,103 @@ bool FFFMovingCarryPoseTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFMovingAttackPoseTest, "FracturedFrontier.Combat.MovingAttack.Pose",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFMovingAttackPoseTest::RunTest(const FString& Parameters)
+{
+    auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple"));
+    if (!TestNotNull(TEXT("Mannequin mesh"), Mesh)) { return false; }
+    const FReferenceSkeleton& Skeleton = Mesh->GetRefSkeleton();
+    TArray<FBoneIndexType> Required;
+    for (int32 Index = 0; Index < Skeleton.GetNum(); ++Index) { Required.Add(static_cast<FBoneIndexType>(Index)); }
+    const FBoneContainer Bones(Required, UE::Anim::FCurveFilterSettings(), *Mesh);
+    const auto Bone = [&](FName Name) { return Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Skeleton.FindBoneIndex(Name))); };
+    const TArray<FCompactPoseBoneIndex> Indices = {Bone(TEXT("root")), Bone(TEXT("spine_01")), Bone(TEXT("hand_r")),
+        Bone(TEXT("foot_l")), Bone(TEXT("foot_r")), Bone(TEXT("ik_hand_r"))};
+    for (const auto Index : Indices)
+    {
+        if (!TestTrue(TEXT("Required attacking bone exists"), Index.IsValid())) { return false; }
+    }
+    constexpr int32 Root = 0, Spine = 1, Hand = 2, Left = 3, Right = 4, HandIK = 5;
+    const auto Sample = [&](const UAnimSequenceBase& Sequence, double Fraction)
+    {
+        FMemMark Mark(FMemStack::Get());
+        FCompactPose Pose;
+        Pose.SetBoneContainer(&Bones);
+        FBlendedCurve Curves;
+        Curves.InitFrom(Bones);
+        UE::Anim::FStackAttributeContainer Attributes;
+        FAnimationPoseData Data(Pose, Curves, Attributes);
+        Sequence.GetAnimationPose(Data, FAnimExtractContext(Fraction * Sequence.GetPlayLength()));
+        FCSPose<FCompactPose> ComponentPose;
+        ComponentPose.InitPose(Pose);
+        TArray<FTransform> Result;
+        for (const auto Index : Indices) { Result.Add(ComponentPose.GetComponentSpaceTransform(Index)); }
+        return Result;
+    };
+    const FVector Travel(500., 0., 0.);
+    const TCHAR* Paths[] = {
+        TEXT("/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordOpen_WristTest.AS_FFSwordOpen_WristTest"),
+        TEXT("/Game/FracturedFrontier/Combat/Authoring/AS_FFSwordHeavy_ThrustV5.AS_FFSwordHeavy_ThrustV5")
+    };
+    constexpr double ActiveSample = .46;
+    for (const TCHAR* Path : Paths)
+    {
+        auto* Strike = LoadObject<UAnimSequence>(nullptr, Path);
+        if (!TestNotNull(TEXT("Approved authored strike"), Strike)) { return false; }
+        const FString Name = Strike->GetName();
+        auto* Carry = UFFGuardSequence::Create(GetTransientPackage(), Strike);
+        auto* Moving = UFFGuardSequence::Create(GetTransientPackage(), Strike);
+        if (!TestNotNull(Name + TEXT(" carry proxy"), Carry) || !TestNotNull(Name + TEXT(" attack proxy"), Moving)) { return false; }
+        TestEqual(Name + TEXT(" retains authored duration"), Moving->GetPlayLength(), Strike->GetPlayLength());
+        const auto Authored = Sample(*Strike, ActiveSample);
+        Moving->AdvanceAttack(FVector::ZeroVector, 1.f / 60.f);
+        const auto Stationary = Sample(*Moving, ActiveSample);
+        for (int32 Index = 0; Index < Authored.Num(); ++Index)
+        {
+            TestTrue(Name + TEXT(" retains stationary strike pose"), Stationary[Index].Equals(Authored[Index], .002));
+        }
+        Carry->Advance(Travel, .25f, true, EFFBucklerReaction::None, 0.f, 0.f, true);
+        const auto Approach = Sample(*Carry, 0.);
+        Moving->AdvanceAttack(Travel, 0.f, Carry);
+        const auto Entry = Sample(*Moving, ActiveSample);
+        TestTrue(Name + TEXT(" inherits both approach foot positions without a gait restart"),
+            FVector::Distance(Entry[Left].GetLocation(), Approach[Left].GetLocation()) < 1.
+            && FVector::Distance(Entry[Right].GetLocation(), Approach[Right].GetLocation()) < 1.);
+        bool bLeftMoves = false, bRightMoves = false;
+        for (int32 Frame = 0; Frame < 24; ++Frame)
+        {
+            Moving->AdvanceAttack(Travel, 1.f / 60.f);
+            const auto Step = Sample(*Moving, ActiveSample);
+            bLeftMoves |= FVector::Distance(Step[Left].GetLocation(), Entry[Left].GetLocation()) > 3.;
+            bRightMoves |= FVector::Distance(Step[Right].GetLocation(), Entry[Right].GetLocation()) > 3.;
+            TestTrue(Name + TEXT(" travel does not move the authored root"), Step[Root].Equals(Authored[Root], .002));
+            TestTrue(Name + TEXT(" retains the upper-body strike and grip orientation"),
+                Step[Spine].GetRotation().AngularDistance(Authored[Spine].GetRotation()) < .01
+                && Step[Hand].GetRotation().AngularDistance(Authored[Hand].GetRotation()) < .01);
+            TestTrue(Name + TEXT(" preserves sword hand relative to the strike torso"),
+                Step[Hand].GetRelativeTransform(Step[Spine]).Equals(Authored[Hand].GetRelativeTransform(Authored[Spine]), .01));
+            TestTrue(Name + TEXT(" carries the hand IK target with the wrist"),
+                (Step[HandIK].GetLocation() - Step[Hand].GetLocation()).Equals(
+                    Authored[HandIK].GetLocation() - Authored[Hand].GetLocation(), .05));
+        }
+        TestTrue(Name + TEXT(" moves both feet through the attack independent of strike time"), bLeftMoves && bRightMoves);
+        const auto Exit = Sample(*Moving, ActiveSample);
+        Carry->Advance(Travel, 0.f, true, EFFBucklerReaction::None, 0.f, 0.f, true, Moving);
+        const auto Recovery = Sample(*Carry, 0.);
+        TestTrue(Name + TEXT(" carries gait phase into restored locomotion"),
+            FVector::Distance(Exit[Left].GetLocation(), Recovery[Left].GetLocation()) < 1.
+            && FVector::Distance(Exit[Right].GetLocation(), Recovery[Right].GetLocation()) < 1.);
+        for (int32 Frame = 0; Frame < 30; ++Frame) { Moving->AdvanceAttack(FVector::ZeroVector, 1.f / 60.f); }
+        const auto Planted = Sample(*Moving, ActiveSample);
+        for (int32 Index = 0; Index < Authored.Num(); ++Index)
+        {
+            TestTrue(Name + TEXT(" returns to authentic planted strike pose"), Planted[Index].Equals(Authored[Index], .002));
+        }
+    }
+    return true;
+}
+
 #endif

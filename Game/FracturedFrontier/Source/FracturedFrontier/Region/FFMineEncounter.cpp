@@ -69,6 +69,8 @@ void UFFMineEncounter::Initialize(AFracturedFrontierCharacter& LocalPlayer, AFFP
     State = &LocalState;
     PlayerCombat = EquipCombat(LocalPlayer);
     PlayerCombat->AddTickPrerequisiteActor(GetOwner());
+    // A moving strike must sweep from this frame's updated capsule position.
+    PlayerCombat->AddTickPrerequisiteComponent(LocalPlayer.GetCharacterMovement());
     RollPresentation = UFFRollPresentation::Create(*PlayerCombat);
     PlayerCombat->OnCombatResult.AddUObject(this, &ThisClass::OnCombatResult);
     LocalPlayer.GetCharacterMovement()->AddTickPrerequisiteActor(GetOwner());
@@ -548,11 +550,7 @@ void UFFMineEncounter::UpdatePlayer(float DeltaSeconds)
     {
         FaceSwordDirection();
     }
-    else if (!PlayerCombat->AllowsMovement())
-    {
-        Player->ConsumeMovementInputVector();
-        Player->StopJumping();
-    }
+    PlayerCombat->ApplyMovementLimits();
 }
 
 void UFFMineEncounter::Finish(EFFMineOutcome Outcome)

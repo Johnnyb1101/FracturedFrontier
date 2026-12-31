@@ -3,6 +3,7 @@
 #include "Algo/Count.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -89,6 +90,12 @@ void AFFRegionSession::BeginPlay()
     }
     HUD->AddToViewport();
     Sword->AttachToComponent(Player->GetRootComponent(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+    const FName BackBone(TEXT("spine_04"));
+    if (USkeletalMeshComponent* Mesh = Player->GetMesh(); Mesh && Mesh->GetBoneIndex(BackBone) != INDEX_NONE)
+    {
+        // Preserve the existing back placement while letting the sword follow the animated torso.
+        Sword->AttachToComponent(Mesh, FAttachmentTransformRules::KeepWorldTransform, BackBone);
+    }
     Camp->OnUse.BindUObject(this, &ThisClass::UsePiece);
     if (!Camp->Initialize(*Player.Get(), *State.Get()))
     {

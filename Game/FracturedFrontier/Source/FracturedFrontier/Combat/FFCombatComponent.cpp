@@ -253,6 +253,36 @@ float UFFCombatComponent::GetPhaseProgress() const
     return Duration > 0.f ? FMath::Clamp(PhaseTime / Duration, 0.f, 1.f) : 0.f;
 }
 
+void UFFCombatComponent::ApplyMovementLimits()
+{
+    if (AllowsMovement()) { return; }
+    auto* Character = Cast<ACharacter>(GetOwner());
+    if (!Character) { return; }
+    const FVector Input = Character->ConsumeMovementInputVector().GetClampedToMaxSize(1.);
+    Character->StopJumping();
+    if (!IsAttacking() || IsEnemy() || Input.IsNearlyZero()) { return; }
+
+    // Scale analog input so normal braking, collisions and acceleration still
+    // govern travel. Light cuts keep a short stride. Plant before the thrust.
+    const bool bHeavy = IsHeavyAttack();
+    const float Contact = bHeavy ? 0.f : .38f;
+    const float Progress = GetPhaseProgress();
+    float Scale = Contact;
+    if (Phase == EFFCombatPhase::Windup)
+    {
+        // A chained cut picks up at the previous cut's actual recovery speed.
+        const float Recovered = 1.f - GetLightLinkFraction() * (PlayerLight.Recovery - LightLinkRecovery) / PlayerLight.Recovery;
+        const float Entry = FMath::Lerp(Contact, 1.f, FMath::SmoothStep(0.f, 1.f, Recovered));
+        Scale = FMath::Lerp(Entry, Contact, FMath::SmoothStep(0.f, bHeavy ? .8f : 1.f, Progress));
+    }
+    else if (Phase == EFFCombatPhase::Recovery)
+    {
+        Scale = FMath::Lerp(Contact, 1.f, FMath::SmoothStep(bHeavy ? .15f : 0.f, 1.f, Progress));
+    }
+    // Restore only input already accepted by the pawn, including forced input.
+    if (Scale > 0.f) { Character->AddMovementInput(Input, Scale, true); }
+}
+
 float UFFCombatComponent::GetRecoveryRemaining() const
 {
     return Phase == EFFCombatPhase::Recovery ? FMath::Max(0.f, PhaseDuration - PhaseTime) : 0.f;
