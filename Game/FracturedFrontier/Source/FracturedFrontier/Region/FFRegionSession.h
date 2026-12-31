@@ -6,6 +6,7 @@
 #include "Interaction/FFInteractionTypes.h"
 #include "Homestead/FFHomestead.h"
 #include "Region/FFRegionProgress.h"
+#include "Persistence/FFRegionSave.h"
 #include "FFRegionSession.generated.h"
 
 class AFFRegionTablet;
@@ -85,6 +86,9 @@ private:
     uint64 TransitionFrame = MAX_uint64;
     FString PendingCheckpoint;
     bool bCheckpointRecovery = false;
+    FFRegionSave::FManualSave ManualSave;
+    bool bSavingRecovery = false;
+    FString PendingSaveLog;
     uint8 BossScene = 0;
     float SceneSeconds = 0.f;
     bool bSkipScene = false;
@@ -165,7 +169,11 @@ private:
     void Notify(const FString& Text);
     void Refresh();
     bool IsSafePosition(const FVector& Position, bool bRestoring = false) const;
-    bool Save(bool bRecovery);
+    bool Save(bool bRecovery, bool bManual = false);
+    bool HasPendingManualSave() const { return ManualSave.IsPending(); }
+    void FinishManualSave();
+    void ReportSave(bool bRecovery, const FString& Snapshot);
+    FString DescribeState() const;
     void Checkpoint(const FString& Message);
     void CombatKey(FKey Key);
     void RequestRoll();

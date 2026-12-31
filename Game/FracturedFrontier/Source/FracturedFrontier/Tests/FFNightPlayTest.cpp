@@ -304,6 +304,10 @@ bool FFFNightPlayTest::RunTest(const FString& Parameters)
     Press(EKeys::K);
     Wait(TEXT("save and reopen the night journey"), [this, Run, Map](AFFRegionSession& Session)
     {
+        if (Session.HasPendingManualSave())
+        {
+            return false;
+        }
         if (!TestTrue(TEXT("K wrote a readable night journey"),
             FFRegionSave::Load(Run->Slot, Run->Saved) == FFRegionSave::EResult::Success))
         {

@@ -25,6 +25,7 @@ bool AFFRegionSession::AtBell() const
 void AFFRegionSession::ChallengeBoss()
 {
     CloseMenu();
+    FinishManualSave();
     if (!Save(bCheckpointRecovery))
     {
         Notify(TEXT("Story fight blocked   /   ") + Feedback);
@@ -129,6 +130,7 @@ void AFFRegionSession::CommitBell(bool bUseCopy)
     const FFFRegionProgress Before = Progress;
     Progress.bBellSeal = true;
     if (bRestedBell) { Progress.RestedAwards |= ProgressFlags::Bell; }
+    FinishManualSave();
     const bool bCopy = bUseCopy || bCheckpointRecovery;
     if (!Save(bCopy))
     {

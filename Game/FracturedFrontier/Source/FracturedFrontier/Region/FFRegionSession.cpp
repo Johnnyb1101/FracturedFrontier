@@ -151,6 +151,7 @@ void AFFRegionSession::BeginPlay()
 
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
+    FinishManualSave();
 #if UE_BUILD_DEVELOPMENT
     if (bPracticeMenu && PC.IsValid()) { PC->SetPause(false); }
 #endif
@@ -192,6 +193,7 @@ void AFFRegionSession::QueueKey(FKey Key)
 void AFFRegionSession::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (ManualSave.IsReady()) { FinishManualSave(); }
     if (!bReady || !Player.IsValid() || !State.IsValid() || !PC.IsValid() || !IsValid(Forge) || !IsValid(Deposit))
     {
         BossView->StopScene();
@@ -454,10 +456,8 @@ void AFFRegionSession::HandleKey(FKey Key)
     }
     else if (Key == EKeys::K || Key == EKeys::J)
     {
-        if (Save(Key == EKeys::J) && Key == EKeys::K)
-        {
-            bCheckpointRecovery = false;
-        }
+        FinishManualSave();
+        Save(Key == EKeys::J, true);
     }
     else if (Key == EKeys::L || Key == EKeys::O)
     {
@@ -873,7 +873,30 @@ namespace
     }
 }
 
-bool AFFRegionSession::Save(bool bRecovery)
+void AFFRegionSession::ReportSave(bool bRecovery, const FString& Snapshot)
+{
+    Notify(bRecovery ? TEXT("Recovery copy saved") : TEXT("Journey saved"));
+    UE_LOG(LogFFRegion, Display, TEXT("%s | %s"), bRecovery ? TEXT("Saved copy") : TEXT("Saved"), *Snapshot);
+}
+
+void AFFRegionSession::FinishManualSave()
+{
+    if (!HasPendingManualSave()) { return; }
+    if (ManualSave.Finish() == FFRegionSave::EResult::Success)
+    {
+        // Only a verified K can switch checkpoints away from a loaded recovery copy.
+        if (!bSavingRecovery) { bCheckpointRecovery = false; }
+        ReportSave(bSavingRecovery, PendingSaveLog);
+    }
+    else
+    {
+        Notify(TEXT("Could not verify the save"));
+        UE_LOG(LogFFRegion, Warning, TEXT("Manual save verification failed for %s"), *GetSlot(bSavingRecovery));
+    }
+    PendingSaveLog.Reset();
+}
+
+bool AFFRegionSession::Save(bool bRecovery, bool bManual)
 {
     if (JourneySuspended()) { return false; }
     if (!State->HasAuthority() || Mine->IsBusy() || RockfallTime > 0.f || Player->GetActorLocation().X > 7040.
@@ -904,12 +927,16 @@ bool AFFRegionSession::Save(bool bRecovery)
         Notify(bRecovery ? TEXT("Load your existing copy with O first") : TEXT("Load with L first. Existing journey preserved."));
         return false;
     }
-    const auto Result = FFRegionSave::Save(TargetSlot, Record);
+    const auto Result = FFRegionSave::Save(TargetSlot, Record, bManual ? &ManualSave : nullptr);
     switch (Result)
     {
+    case FFRegionSave::EResult::Pending:
+        bSavingRecovery = bRecovery;
+        PendingSaveLog = DescribeState();
+        Notify(bRecovery ? TEXT("Saving recovery copy...") : TEXT("Saving journey..."));
+        return false; // The request has started but has not been verified.
     case FFRegionSave::EResult::Success:
-        Notify(bRecovery ? TEXT("Recovery copy saved") : TEXT("Journey saved"));
-        LogState(bRecovery ? TEXT("Saved copy") : TEXT("Saved"));
+        ReportSave(bRecovery, DescribeState());
         return true;
     case FFRegionSave::EResult::Protected:
         Notify(bRecovery ? TEXT("Recovery files protected") : TEXT("Save protected. Use J for a copy."));
@@ -927,6 +954,7 @@ bool AFFRegionSession::Save(bool bRecovery)
 void AFFRegionSession::Load(bool bRecovery)
 {
     if (JourneySuspended() || Mine->IsBusy()) { return; }
+    FinishManualSave();
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);
@@ -1011,9 +1039,14 @@ void AFFRegionSession::Load(bool bRecovery)
 
 void AFFRegionSession::LogState(const TCHAR* Event) const
 {
+    UE_LOG(LogFFRegion, Display, TEXT("%s | %s"), Event, *DescribeState());
+}
+
+FString AFFRegionSession::DescribeState() const
+{
     const auto& Items = State->GetInventory();
-    UE_LOG(LogFFRegion, Display, TEXT("%s | world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d"),
-        Event, *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
+    return FString::Printf(TEXT("world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d"),
+        *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
         Items.GetCount(EFFItem::Ore), Items.GetCount(EFFItem::Ore, true), Items.IsClaimed(IronId),
         Items.GetCount(EFFItem::Timber), Camp->Home.GetStored(EFFItem::Ore),
         static_cast<int32>(Algo::CountIf(Camp->Home.PieceIds, [](const FGuid& Id) { return Id.IsValid(); })),
