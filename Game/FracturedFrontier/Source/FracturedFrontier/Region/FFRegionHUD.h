@@ -5,6 +5,7 @@
 
 class UCanvasPanel;
 class UBorder;
+class USizeBox;
 class UTextBlock;
 
 struct FFFRegionView
@@ -16,7 +17,7 @@ struct FFFRegionView
     float BossFraction = 0.f;
 };
 
-/** Visual layout lives in WBP_FFRegionHUD. The session supplies only display values. */
+/** Renders session display values using the region widget and its responsive trail card. */
 UCLASS(Abstract)
 class UFFRegionHUD : public UUserWidget
 {
@@ -31,7 +32,20 @@ public:
     void PracticePanel(bool bShow, bool bInPractice, bool bFighting, const FString& SwordName, bool bBuckler, const FString& Note);
 #endif
 
+protected:
+    virtual void NativeOnInitialized() override;
+
 private:
+    void UpdateTrailWidth();
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> TrailCard;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> TrailTitle;
+
+    float TrailMaxWidth = 0.f;
+
 #if UE_BUILD_DEVELOPMENT
     TWeakObjectPtr<UCanvasPanel> PracticeOverlay;
     TWeakObjectPtr<UTextBlock> PracticeSword;
