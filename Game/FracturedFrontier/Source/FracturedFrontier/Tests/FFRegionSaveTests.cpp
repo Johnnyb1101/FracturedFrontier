@@ -13,8 +13,11 @@ namespace
     struct FScopedRegionSave
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Boss_") + Suffix;
-        const FString Recovery = TEXT("FF_Region_Boss_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Equipment_") + Suffix;
+        const FString Recovery = TEXT("FF_Region_Equipment_Recovery_") + Suffix;
+        const FString Boss = TEXT("FF_Region_Boss_") + Suffix;
+        const FString BossA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Boss + TEXT("_A.sav"));
+        const FString BossB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Boss + TEXT("_B.sav"));
         const FString Night = TEXT("FF_Region_Night_") + Suffix;
         const FString NightA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Night + TEXT("_A.sav"));
         const FString NightB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Night + TEXT("_B.sav"));
@@ -34,6 +37,7 @@ namespace
         {
             FFRegionSave::RemoveTemporary(Slot);
             FFRegionSave::RemoveTemporary(Recovery);
+            FFRegionSave::RemoveTemporary(Boss);
             FFRegionSave::RemoveTemporary(Night);
             FFRegionSave::RemoveTemporary(Mine);
             FFRegionSave::RemoveTemporary(Home);
@@ -162,6 +166,44 @@ namespace
         return Bytes;
     }
 
+    // Frozen v5 layout with an iron sword forged from ore 0 and timber 2.
+    TArray<uint8> BossRegionBytes(FFRegionSave::FRecord Record, bool bEquipped)
+    {
+        TArray<uint8> Bytes;
+        FMemoryWriter Writer(Bytes);
+        uint32 Magic = 0x47524646, Version = 5, Layout = 5, Nodes = 0x3454474E;
+        uint64 Generation = bEquipped ? 1 : 2;
+        Writer << Magic << Version << Layout << Nodes << Record.WorldId << Record.PlayerId << Generation;
+        Writer << Record.Position.X << Record.Position.Y << Record.Position.Z << Record.Yaw;
+        int32 Fields[] = {
+            0x05, bEquipped ? 4 : 3,      // Claims and revision.
+            0, 0, 0, 0, 1, 0, 0, 0,    // Ore and timber ledgers.
+            bEquipped ? 0 : 1, 1, 20, 1 // Packed sword, quality, durability and proficiency.
+        };
+        for (int32& Field : Fields) { Writer << Field; }
+        uint8 Equipped = bEquipped ? 1 : 0;
+        float Vigor = 0.f;
+        Writer << Equipped << Vigor;
+        uint8 NoBuildings[5 * 40] = {};
+        Writer.Serialize(NoBuildings, sizeof(NoBuildings));
+        float Health = 100.f;
+        int32 Life = 1;
+        Writer << Health << Life;
+        uint8 EmptyMine[2 + 7 * 4 + 1 + 13 * 57] = {};
+        Writer.Serialize(EmptyMine, sizeof(EmptyMine));
+        double Clock = 60.;
+        uint8 EmptyNight[4 * 4 + 4 + 4 + 2 + 1 + 1] = {};
+        Writer << Clock;
+        Writer.Serialize(EmptyNight, sizeof(EmptyNight));
+        uint8 Seal = 1, Scenes = 7;
+        Writer << Seal << Scenes;
+        uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Bytes.Num());
+        Writer << Checksum;
+        return Bytes;
+    }
+
+    constexpr int32 EquipmentBytes = 1168;
+    constexpr int32 SwordSlotOffset = 1163;
     constexpr int32 IncompatibleFields[] = { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384,
         1132, 1133, 1137, 1141, 1145, 1149, 1156, 1158, 1159, 1160 };
 
@@ -172,13 +214,18 @@ namespace
     }
 
     // Simulate an intact but incompatible snapshot, including a correct CRC.
-    TArray<uint8> MutateRegionField(TArray<uint8> Bytes, int32 Offset)
+    TArray<uint8> SetRegionField(TArray<uint8> Bytes, int32 Offset, uint8 Value)
     {
-        Bytes[Offset] ^= 4;
+        Bytes[Offset] = Value;
         const int32 Payload = Bytes.Num() - 4;
         const uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Payload);
         FMemory::Memcpy(Bytes.GetData() + Payload, &Checksum, sizeof(Checksum));
         return Bytes;
+    }
+
+    TArray<uint8> MutateRegionField(const TArray<uint8>& Bytes, int32 Offset)
+    {
+        return SetRegionField(Bytes, Offset, static_cast<uint8>(Bytes[Offset] ^ 4));
     }
 }
 
@@ -242,7 +289,7 @@ bool FFFRegionInterruptedTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1167))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == EquipmentBytes))
     {
         return false;
     }
@@ -283,12 +330,12 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == 1167))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == EquipmentBytes))
     {
         return false;
     }
 
-    // Future schema, layout, node mapping, claims, chest, equipment and unsupported foundation.
+    // Incompatible schema, layout, node mapping, claims, chest, equipment and unsupported foundation.
     // Also reject malformed mine flags, invented ember, locker stock, cache count and unused cache slots.
     // V4 also rejects invalid time, herb ledgers, tonic, awards, choices and text flags.
     for (const int32 Offset : IncompatibleFields)
@@ -308,6 +355,11 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
             && Save(Fixture.Slot, Record) == EResult::Protected
             && RegionBytesEqual(Fixture.A, First) && RegionBytesEqual(Fixture.B, Changed));
     }
+    const TArray<uint8> Unowned = SetRegionField(Second, SwordSlotOffset, 3);
+    TestTrue(TEXT("Protect a main-hand binding without an owned sword"), FFileHelper::SaveArrayToFile(Unowned, *Fixture.B)
+        && Load(Fixture.Slot, Out) == EResult::Protected && Out.Inventory == FFFInventory()
+        && Out.SwordSlot == EFFQuickSlot::None && Save(Fixture.Slot, Record) == EResult::Protected
+        && RegionBytesEqual(Fixture.A, First) && RegionBytesEqual(Fixture.B, Unowned));
     TestTrue(TEXT("Save separate recovery copy"), Save(Fixture.Recovery, Record) == EResult::Success
         && Load(Fixture.Recovery, Out) == EResult::Success && Out.Inventory == Record.Inventory
         && Load(Fixture.Slot, Out) == EResult::Protected && Out.Inventory == FFFInventory());
@@ -340,7 +392,7 @@ bool FFFRegionMigrationTest::RunTest(const FString& Parameters)
         return false;
     }
     FRecord Out;
-    TestTrue(TEXT("Boss slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
+    TestTrue(TEXT("Equipment slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
     TestTrue(TEXT("Import identity, pose, split ore and empty home"), Load(Fixture.Legacy, Out) == EResult::Success
         && Out.WorldId == Original.WorldId && Out.PlayerId == Original.PlayerId
         && Out.Position == Original.Position && Out.Yaw == Original.Yaw
@@ -453,11 +505,11 @@ bool FFFRegionNightImportTest::RunTest(const FString& Parameters)
         && Out.Inventory.GetCount(EFFItem::Ore) == 2 && Out.Inventory.GetCount(EFFItem::Herb) == 2
         && Out.Home.ClockSeconds == 182.5 && Out.VigorSeconds == 450.f && Out.Progress.bReadText
         && Out.Progress.RestedAwards == 0x20 && !Out.Progress.bBellSeal && Out.Progress.SeenScenes == 0);
-    TestTrue(TEXT("Write only the Boss copy"), Save(Fixture.Night, Out) == EResult::Protected
+    TestTrue(TEXT("Write only the Equipment copy"), Save(Fixture.Night, Out) == EResult::Protected
         && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
         && Out.Progress.XPTenths(Out.Progress.Awards(Out.Inventory, Out.Home)) == 210
         && RegionBytesEqual(Fixture.NightA, First) && RegionBytesEqual(Fixture.NightB, Second));
-    for (const FString& Legacy : { Fixture.Night, Fixture.Mine, Fixture.Home, Fixture.Legacy })
+    for (const FString& Legacy : { Fixture.Boss, Fixture.Night, Fixture.Mine, Fixture.Home, Fixture.Legacy })
     {
         const FString Copy = Legacy.LeftChop(Fixture.Suffix.Len()) + TEXT("Recovery_") + Fixture.Suffix;
         TestTrue(TEXT("Legacy recovery slots are read-only too"), Save(Copy, Out) == EResult::Protected
@@ -482,6 +534,96 @@ bool FFFRegionNightImportTest::RunTest(const FString& Parameters)
     const TArray<uint8> Outside = NightRegionBytes(Record, true);
     TestTrue(TEXT("New court cannot validate a Night pose"), FFileHelper::SaveArrayToFile(Outside, *Fixture.NightB)
         && Load(Fixture.Night, Out) == EResult::Protected && RegionBytesEqual(Fixture.NightB, Outside));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionBossImportTest, "FracturedFrontier.Region.Save.BossImport",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionBossImportTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    const FRecord Record = NewValleyRecord();
+    const TArray<uint8> Equipped = BossRegionBytes(Record, true);
+    const TArray<uint8> Packed = BossRegionBytes(Record, false);
+    if (!TestTrue(TEXT("Install frozen v5 equipped snapshot"), Equipped.Num() == 1167 && Packed.Num() == 1167
+        && IFileManager::Get().MakeDirectory(*FPaths::GetPath(Fixture.BossA), true)
+        && FFileHelper::SaveArrayToFile(Equipped, *Fixture.BossA)))
+    {
+        return false;
+    }
+
+    FRecord Out;
+    TestTrue(TEXT("Import equipped sword into main-hand slot 1"), Load(Fixture.Boss, Out) == EResult::Success
+        && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main1
+        && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
+        && Out.Progress.bBellSeal && Out.Progress.SeenScenes == 7);
+    TestTrue(TEXT("Upgrade the equipped sword into a separate v6 copy"), Save(Fixture.Boss, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main1
+        && RegionBytesEqual(Fixture.BossA, Equipped) && !IFileManager::Get().FileExists(*Fixture.BossB));
+
+    TestTrue(TEXT("Import a newer packed sword without assigning a slot"),
+        FFileHelper::SaveArrayToFile(Packed, *Fixture.BossB) && Load(Fixture.Boss, Out) == EResult::Success
+        && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1
+        && Out.SwordSlot == EFFQuickSlot::None && Out.Progress.bBellSeal && Out.Progress.SeenScenes == 7);
+    TestTrue(TEXT("Upgrade the packed sword and preserve both v5 originals"), Save(Fixture.Boss, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1 && Out.SwordSlot == EFFQuickSlot::None
+        && RegionBytesEqual(Fixture.BossA, Equipped) && RegionBytesEqual(Fixture.BossB, Packed));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionEquipmentSaveTest, "FracturedFrontier.Region.Save.EquipmentBinding",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionEquipmentSaveTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    FRecord Out;
+    FFFInventory& Items = Record.Inventory;
+    Record.SwordSlot = EFFQuickSlot::Main3;
+    TestTrue(TEXT("Reject a binding to an unowned sword"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    if (!TestTrue(TEXT("Forge a sword"), Items.TryGather(0, 0).IsEmpty()
+        && Items.TryGather(2, Items.GetRevision()).IsEmpty()
+        && Items.TryCraft(EFFRecipe::Forge, false, Items.GetRevision()).IsEmpty()))
+    {
+        return false;
+    }
+
+    Record.SwordSlot = EFFQuickSlot::Off2;
+    TestTrue(TEXT("Reject binding a sword to the off hand"), Save(Fixture.Slot, Record) == EResult::Invalid);
+    Record.SwordSlot = EFFQuickSlot::Main3;
+    TArray<uint8> Packed;
+    TArray<uint8> Equipped;
+    if (!TestTrue(TEXT("Round trip an inactive binding at main-hand slot 3"),
+            Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+            && Out.Inventory == Items && !Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3
+            && FFileHelper::LoadFileToArray(Packed, *Fixture.A) && Packed.Num() == EquipmentBytes
+            && Packed[SwordSlotOffset] == 3)
+        || !TestTrue(TEXT("Round trip an active binding at main-hand slot 3"),
+            Items.TryEquip(Items.GetRevision()).IsEmpty()
+            && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+            && Out.Inventory == Items && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3
+            && FFileHelper::LoadFileToArray(Equipped, *Fixture.B) && Equipped.Num() == EquipmentBytes
+            && Equipped[SwordSlotOffset] == 3))
+    {
+        return false;
+    }
+
+    constexpr uint8 InvalidBindings[] = { 0, 2, 4, 255 }; // Missing, incompatible or unknown slot.
+    for (const uint8 Binding : InvalidBindings)
+    {
+        const TArray<uint8> Changed = SetRegionField(Equipped, SwordSlotOffset, Binding);
+        TestTrue(FString::Printf(TEXT("Protect invalid v6 binding %u"), static_cast<uint32>(Binding)),
+            FFileHelper::SaveArrayToFile(Changed, *Fixture.B) && Load(Fixture.Slot, Out) == EResult::Protected
+            && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1
+            && Out.SwordSlot == EFFQuickSlot::Main3 && Save(Fixture.Slot, Record) == EResult::Protected
+            && RegionBytesEqual(Fixture.A, Packed) && RegionBytesEqual(Fixture.B, Changed));
+    }
     return true;
 }
 

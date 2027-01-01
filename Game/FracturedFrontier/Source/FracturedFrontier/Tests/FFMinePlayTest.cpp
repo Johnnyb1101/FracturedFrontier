@@ -32,8 +32,8 @@ bool FFFMinePlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Boss_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString RecoverySlot = Slot.Replace(TEXT("FF_Region_Boss"), TEXT("FF_Region_Boss_Recovery"));
+        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString RecoverySlot = Slot.Replace(TEXT("FF_Region_Equipment"), TEXT("FF_Region_Equipment_Recovery"));
         TWeakObjectPtr<UBoxComponent> Blocker;
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;

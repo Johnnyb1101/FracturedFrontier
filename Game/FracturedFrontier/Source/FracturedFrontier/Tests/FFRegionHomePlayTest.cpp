@@ -31,9 +31,10 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Boss_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;
+        FFFEquipmentStamp SavedStamp;
         float WalkSpeed = 0.f;
         float SprintSpeed = 0.f;
         float MaxStamina = 0.f;
@@ -307,12 +308,108 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
     VerifyMaterials(TEXT("Failed craft has no cost"), 1, 1, 1, 0);
     Press(EKeys::V);
     Press(EKeys::One);
-    Press(EKeys::G);
-    Wait(TEXT("craft and equip the iron sword"), [](AFFRegionSession& Session)
-    {
-        return Session.State->GetInventory().IsEquipped();
-    });
     Press(EKeys::I);
+
+    const FName IronSwordId(TEXT("Item.Sword.Iron"));
+    Wait(TEXT("finish forging before assigning the iron sword"), [this, IronSwordId](AFFRegionSession& Session)
+    {
+        if (Session.bAtForge || Session.State->GetInventory().GetCount(EFFItem::Sword) != 1)
+        {
+            return false;
+        }
+        const FFFEquipmentView Before = Session.GetEquipmentView();
+        TestTrue(TEXT("The pack exposes only the owned journey sword"), Before.Owned.Num() == 1
+            && Before.Owned[0].ItemId == IronSwordId && Before.Owned[0].Item == EFFItem::Sword
+            && Before.Owned[0].AllowedSlots == TArray<EFFQuickSlot>{EFFQuickSlot::Main1, EFFQuickSlot::Main3});
+        TestFalse(TEXT("An invented identity cannot claim slot 1"),
+            Session.TryAssignQuickSlot(EFFQuickSlot::Main1, FName(TEXT("Item.Missing")), Before.Stamp).IsEmpty());
+        TestFalse(TEXT("The iron sword cannot be assigned to off-hand slot 2"),
+            Session.TryAssignQuickSlot(EFFQuickSlot::Off2, IronSwordId, Before.Stamp).IsEmpty());
+        TestTrue(TEXT("The owned iron sword can be assigned to main-hand slot 3"),
+            Session.TryAssignQuickSlot(EFFQuickSlot::Main3, IronSwordId, Before.Stamp).IsEmpty());
+        TestFalse(TEXT("An expired view cannot clear the new assignment"),
+            Session.TryClearQuickSlot(EFFQuickSlot::Main3, Before.Stamp).IsEmpty());
+
+        const FFFEquipmentView Assigned = Session.GetEquipmentView();
+        TestEqual(TEXT("Quick slot 3 contains the sword"), Assigned.Bindings[2], IronSwordId);
+        TestTrue(TEXT("Off-hand slot 2 remains empty"), Assigned.Bindings[1].IsNone());
+        TestTrue(TEXT("Assigning a quick slot leaves both hands inactive"),
+            Assigned.ActiveMain == EFFQuickSlot::None && Assigned.ActiveOff == EFFQuickSlot::None);
+        TestFalse(TEXT("Assigning the sword leaves it unequipped"), Session.State->GetInventory().IsEquipped());
+        return true;
+    });
+
+    Press(EKeys::Tab);
+    Wait(TEXT("open the pack"), [](AFFRegionSession& Session)
+    {
+        return Session.IsEquipmentMenuOpen() && Session.PC->IsPaused();
+    });
+    Press(EKeys::One);
+    Wait(TEXT("move the packed sword to 1"), [this, IronSwordId](AFFRegionSession& Session)
+    {
+        const auto View = Session.GetEquipmentView();
+        TestTrue(TEXT("Moving a binding never duplicates the sword"),
+            View.Bindings[0] == IronSwordId && View.Bindings[2].IsNone() && !View.Inventory.IsEquipped());
+        TestFalse(TEXT("In-pack activation is refused"),
+            Session.TryActivateQuickSlot(EFFQuickSlot::Main1, View.Stamp).IsEmpty());
+        return true;
+    });
+    Press(EKeys::Three);
+    Key(EKeys::Three, IE_Pressed);
+    Press(EKeys::Tab);
+    Key(EKeys::Three, IE_Released);
+    Wait(TEXT("close the pack without activating a held key"), [this, IronSwordId](AFFRegionSession& Session)
+    {
+        if (Session.IsEquipmentMenuOpen() || Session.PC->IsPaused()) { return false; }
+        const auto View = Session.GetEquipmentView();
+        TestTrue(TEXT("A held pack key cannot activate on release in play"),
+            View.Bindings[2] == IronSwordId && View.Bindings[0].IsNone() && !View.Inventory.IsEquipped());
+        return true;
+    });
+    Press(EKeys::E);
+    Wait(TEXT("reopen forge with a bound sword"), [](AFFRegionSession& Session) { return Session.bAtForge; });
+    Key(EKeys::Three, IE_Pressed);
+    Press(EKeys::I);
+    Key(EKeys::Three, IE_Released);
+    Wait(TEXT("leave forge without activating a held key"), [this](AFFRegionSession& Session)
+    {
+        TestFalse(TEXT("A forge key released in play cannot activate gear"), Session.State->GetInventory().IsEquipped());
+        return !Session.bAtForge;
+    });
+    Press(EKeys::G);
+    Wait(TEXT("G leaves the sword unequipped"), [this](AFFRegionSession& Session)
+    {
+        TestFalse(TEXT("G no longer equips the journey sword"), Session.State->GetInventory().IsEquipped());
+        return true;
+    });
+    Key(EKeys::Three, IE_Pressed);
+    Wait(TEXT("wait for quick-slot release"), [this](AFFRegionSession& Session)
+    {
+        TestFalse(TEXT("Holding the number key leaves the sword unequipped"), Session.State->GetInventory().IsEquipped());
+        return true;
+    });
+    Key(EKeys::Three, IE_Released);
+    Wait(TEXT("activate main-hand slot 3"), [this](AFFRegionSession& Session)
+    {
+        if (!Session.State->GetInventory().IsEquipped())
+        {
+            return false;
+        }
+        const FFFEquipmentView Equipped = Session.GetEquipmentView();
+        TestTrue(TEXT("Releasing 3 activates main-hand slot 3"), Equipped.ActiveMain == EFFQuickSlot::Main3);
+        TestTrue(TEXT("Activating the main hand leaves the off hand inactive"), Equipped.ActiveOff == EFFQuickSlot::None);
+        return true;
+    });
+    Press(EKeys::Two);
+    Press(EKeys::Four);
+    Press(EKeys::Three);
+    Wait(TEXT("reselect main-hand slot 3"), [this](AFFRegionSession& Session)
+    {
+        const FFFEquipmentView Equipped = Session.GetEquipmentView();
+        TestTrue(TEXT("Reselecting the same slot leaves the sword equipped"), Session.State->GetInventory().IsEquipped());
+        TestTrue(TEXT("Reselecting the same slot keeps it active"), Equipped.ActiveMain == EFFQuickSlot::Main3);
+        return true;
+    });
     VerifyMaterials(TEXT("Home and sword consume all materials"), 0, 0, 0, 0);
 
     UsePiece(EFFPiece::Fire);
@@ -343,6 +440,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
             Run->bFailed = true;
             return true;
         }
+        Run->SavedStamp = Session.GetEquipmentView().Stamp;
         TestEqual(TEXT("Saved world ID"), Run->Saved.WorldId, Session.WorldId);
         TestEqual(TEXT("Saved home owner"), Run->Saved.Home.Owner, Session.State->GetPersistentPlayerId());
         TestTrue(TEXT("Saved Hearth's Vigor remains active"), Run->Saved.VigorSeconds > 0.f);
@@ -359,7 +457,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
         return true;
     }, 15.);
     Press(EKeys::L);
-    Wait(TEXT("restore home and sword"), [this, Run](AFFRegionSession& Session)
+    Wait(TEXT("restore home and sword"), [this, Run, IronSwordId](AFFRegionSession& Session)
     {
         if (Session.State->GetPersistentPlayerId() != Run->Saved.PlayerId)
         {
@@ -372,6 +470,12 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Restored location"), Session.Player->GetActorLocation().Equals(Run->Saved.Position, 5.));
         TestTrue(TEXT("Restored inventory and crafting progress"), Items == Run->Saved.Inventory);
         TestTrue(TEXT("The restored sword is equipped"), Items.IsEquipped());
+        const FFFEquipmentView Restored = Session.GetEquipmentView();
+        TestTrue(TEXT("A reload expires the drag even at the same inventory revision"),
+            Run->SavedStamp.InventoryRevision == Restored.Stamp.InventoryRevision && Run->SavedStamp != Restored.Stamp);
+        TestEqual(TEXT("The sword assignment survives reload"), Restored.Bindings[2], IronSwordId);
+        TestTrue(TEXT("Main-hand slot 3 remains selected after reload"), Restored.ActiveMain == EFFQuickSlot::Main3);
+        TestTrue(TEXT("The off hand remains inactive after reload"), Restored.ActiveOff == EFFQuickSlot::None);
         TestTrue(TEXT("Hearth's Vigor continued from the save"), Session.VigorSeconds > 0.f
             && Session.VigorSeconds <= Run->Saved.VigorSeconds);
         for (int32 Index = 0; Index < FFFHomestead::PieceCount; ++Index)

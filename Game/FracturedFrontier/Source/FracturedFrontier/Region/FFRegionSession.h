@@ -5,6 +5,7 @@
 #include "InputCoreTypes.h"
 #include "Interaction/FFInteractionTypes.h"
 #include "Homestead/FFHomestead.h"
+#include "Inventory/FFEquipment.h"
 #include "Region/FFRegionProgress.h"
 #include "Persistence/FFRegionSave.h"
 #include "FFRegionSession.generated.h"
@@ -36,6 +37,14 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     bool CanUseExplorationSword() const;
+
+    // Journey equipment requests run on the game thread. Empty text denotes success.
+    FFFEquipmentView GetEquipmentView() const;
+    FText TryAssignQuickSlot(EFFQuickSlot QuickSlot, FName ItemId, const FFFEquipmentStamp& Stamp);
+    FText TryClearQuickSlot(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp);
+    FText TryActivateQuickSlot(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp);
+    bool IsEquipmentMenuOpen() const { return bEquipmentMenu; }
+    bool SetEquipmentMenuOpen(bool bOpen);
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
@@ -109,13 +118,26 @@ private:
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<APlayerController> PC;
     FGuid WorldId;
-    FString Slot = TEXT("FF_Region_Boss");
+    FString Slot = TEXT("FF_Region_Equipment");
     FString Feedback;
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;
     float RefreshTime = 0.f;
     bool bRollRequested = false;
-    // Session-only readiness; equipping remains an inventory operation.
+    // The journey has one unique sword. Its equipped flag selects the bound hand.
+    EFFQuickSlot SwordSlot = EFFQuickSlot::None;
+    FGuid EquipmentGeneration;
+    bool bEquipmentMenu = false;
+    FString EquipmentError;
+    TSet<FKey> ConsumedReleases;
+    EFFQuickSlot GetSwordSlot() const;
+    FFFEquipmentStamp EquipmentStamp() const;
+    bool CanChangeEquipment() const;
+    FText CheckEquipmentRequest(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp) const;
+    void EquipmentChanged();
+    void EquipmentKey(FKey Key);
+    void ConsumeHeldKeys();
+    // Readiness is deliberately transient.
     bool bSwordDrawn = false;
     bool bAtForge = false;
     bool bReady = false;
