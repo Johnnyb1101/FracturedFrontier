@@ -5,8 +5,11 @@
 
 class UCanvasPanel;
 class UBorder;
+class UProgressBar;
 class USizeBox;
 class UTextBlock;
+class UVerticalBox;
+class SFFRegionMinimap;
 
 struct FFFRegionView
 {
@@ -17,7 +20,7 @@ struct FFFRegionView
     float BossFraction = 0.f;
 };
 
-/** Renders session display values using the region widget and its responsive trail card. */
+/** Owns the region HUD layout and reads presentation values from the current journey. */
 UCLASS(Abstract)
 class UFFRegionHUD : public UUserWidget
 {
@@ -36,7 +39,10 @@ protected:
     virtual void NativeOnInitialized() override;
 
 private:
-    void UpdateTrailWidth();
+    void BuildVitals(UVerticalBox& Rows);
+    bool BuildNavigation(UCanvasPanel& Root);
+    void UpdateCornerWidths();
+    void UpdateCornerReadouts(const FFFRegionView& View, const struct FFFHomestead& Home);
 
     UPROPERTY(Transient)
     TObjectPtr<USizeBox> TrailCard;
@@ -44,7 +50,36 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UTextBlock> TrailTitle;
 
+    UPROPERTY(Transient)
+    TObjectPtr<UVerticalBox> VitalRows;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UProgressBar> HealthMeter;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UProgressBar> StaminaMeter;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> HealthValue;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> StaminaValue;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> NavigationColumn;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UVerticalBox> MapReadout;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USizeBox> MapSize;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> ClockText;
+
+    TSharedPtr<SFFRegionMinimap> Minimap;
     float TrailMaxWidth = 0.f;
+    float NavigationMaxWidth = 0.f;
 
 #if UE_BUILD_DEVELOPMENT
     TWeakObjectPtr<UCanvasPanel> PracticeOverlay;

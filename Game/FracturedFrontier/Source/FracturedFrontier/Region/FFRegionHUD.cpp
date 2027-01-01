@@ -1,16 +1,26 @@
 #include "Region/FFRegionHUD.h"
 
+#include "Region/FFRegionMinimap.h"
+#include "Brushes/SlateColorBrush.h"
+#include "Combat/FFCombatComponent.h"
+
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Components/Border.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/NativeWidgetHost.h"
 #include "Components/Overlay.h"
+#include "Components/ProgressBar.h"
 #include "Components/OverlaySlot.h"
 #include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Components/TextBlock.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Homestead/FFHomestead.h"
 
 namespace
@@ -18,7 +28,10 @@ namespace
     constexpr float TrailInset = 28.f;
     constexpr float TrailTop = 15.f;
     constexpr float TrailRowGap = 7.f;
-    constexpr float TrailTitleInset = 35.f;
+    constexpr float NavigationInset = 21.f;
+    const FLinearColor HudShade(.017f, .018f, .018f, .95f);
+    const FLinearColor HudBrass(.48f, .37f, .23f);
+    const FLinearColor HudInk(.88f, .85f, .79f);
 
     FString KeepBearingPhrasesTogether(const FString& Bearing)
     {
@@ -46,7 +59,7 @@ void UFFRegionHUD::NativeOnInitialized()
 {
     Super::NativeOnInitialized();
 
-    // Keep the Blueprint's authored colors, text styles, and root visibility rules.
+    // Reuse the Blueprint's text and root visibility rules.
     auto* Shade = WidgetTree->FindWidget<UBorder>(TEXT("TrailShade"));
     auto* Edge = WidgetTree->FindWidget<UBorder>(TEXT("TrailEdge"));
     TrailTitle = WidgetTree->FindWidget<UTextBlock>(TEXT("RegionName"));
@@ -61,7 +74,6 @@ void UFFRegionHUD::NativeOnInitialized()
     }
 
     const FAnchorData Layout = ShadeSlot->GetLayout();
-    const FVector2D Origin = ShadeSlot->GetPosition();
     const int32 ZOrder = ShadeSlot->GetZOrder();
     TrailMaxWidth = static_cast<float>(ShadeSlot->GetSize().X);
 
@@ -92,29 +104,29 @@ void UFFRegionHUD::NativeOnInitialized()
     Shade->SetVerticalAlignment(VAlign_Fill);
     Shade->SetPadding(FMargin(TrailInset, TrailTop));
 
-    auto* TitleRow = WidgetTree->ConstructWidget<UOverlay>();
-    Rows->AddChildToVerticalBox(TitleRow);
-    auto* SealLayer = WidgetTree->ConstructWidget<UCanvasPanel>();
-    auto* SealLayerSlot = TitleRow->AddChildToOverlay(SealLayer);
-    SealLayerSlot->SetHorizontalAlignment(HAlign_Fill);
-    SealLayerSlot->SetVerticalAlignment(VAlign_Fill);
+    Shade->SetBrushColor(HudShade);
+    Edge->SetBrushColor(HudBrass);
+    BuildVitals(*Rows);
+    const bool bHasMap = BuildNavigation(*Root);
+    if (!bHasMap)
+    {
+        Rows->AddChildToVerticalBox(TrailTitle);
+    }
+    else
+    {
+        TrailTitle->RemoveFromParent();
+    }
     for (const TCHAR* Name : {TEXT("SmallSeal"), TEXT("SmallSealInset")})
     {
-        UWidget* Seal = WidgetTree->FindWidget(FName(Name));
-        auto* OldSlot = Seal ? Cast<UCanvasPanelSlot>(Seal->Slot) : nullptr;
-        if (!OldSlot || Seal->GetParent() != Root)
+        if (UWidget* Seal = WidgetTree->FindWidget(FName(Name)))
         {
-            continue;
+            Seal->RemoveFromParent();
         }
-        FAnchorData SealLayout = OldSlot->GetLayout();
-        SealLayout.Offsets.Left -= Origin.X + TrailInset;
-        SealLayout.Offsets.Top -= Origin.Y + TrailTop;
-        SealLayout.Anchors = FAnchors(0.f);
-        SealLayer->AddChildToCanvas(Seal)->SetLayout(SealLayout);
     }
-    auto* TitleSlot = TitleRow->AddChildToOverlay(TrailTitle);
-    TitleSlot->SetPadding(FMargin(TrailTitleInset, 0.f, 0.f, 0.f));
-    TitleSlot->SetHorizontalAlignment(HAlign_Fill);
+    Objective->SetFontSize(23.f);
+    Objective->SetColorAndOpacity(HudInk);
+    Direction->SetColorAndOpacity(HudInk);
+    Weather->SetColorAndOpacity(FLinearColor(.74f, .59f, .40f));
 
     for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
     {
@@ -128,35 +140,253 @@ void UFFRegionHUD::NativeOnInitialized()
         Row->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
     }
 
-    UpdateTrailWidth();
+    UpdateCornerWidths();
 }
 
-void UFFRegionHUD::UpdateTrailWidth()
+void UFFRegionHUD::BuildVitals(UVerticalBox& Rows)
+{
+    auto* Meters = WidgetTree->ConstructWidget<UVerticalBox>();
+    VitalRows = Meters;
+    VitalRows->SetVisibility(ESlateVisibility::Collapsed);
+    Rows.AddChildToVerticalBox(Meters)->SetPadding(FMargin(0.f, 0.f, 0.f, 7.f));
+
+    auto AddMeter = [&](const FText& Name, const FLinearColor& Fill, UProgressBar*& Bar, UTextBlock*& Value)
+    {
+        auto* Line = WidgetTree->ConstructWidget<UHorizontalBox>();
+        Meters->AddChildToVerticalBox(Line)->SetPadding(FMargin(0.f, 2.f, 0.f, 4.f));
+
+        auto MakeText = [&]()
+        {
+            auto* Label = WidgetTree->ConstructWidget<UTextBlock>();
+            Label->SetFont(Objective->GetFont());
+            Label->SetFontSize(18.f);
+            Label->SetColorAndOpacity(HudInk);
+            return Label;
+        };
+
+        auto* Label = MakeText();
+        Label->SetText(Name);
+        auto* LabelWidth = WidgetTree->ConstructWidget<USizeBox>();
+        LabelWidth->SetMinDesiredWidth(92.f);
+        LabelWidth->SetContent(Label);
+        Line->AddChildToHorizontalBox(LabelWidth)->SetVerticalAlignment(VAlign_Center);
+
+        FProgressBarStyle Style;
+        Style.SetBackgroundImage(FSlateColorBrush(FLinearColor(.16f, .155f, .14f)));
+        Style.SetFillImage(FSlateColorBrush(Fill));
+        Bar = WidgetTree->ConstructWidget<UProgressBar>();
+        Bar->SetWidgetStyle(Style);
+        Bar->SetBorderPadding(FVector2D::ZeroVector);
+        Bar->SetFillColorAndOpacity(FLinearColor::White);
+        auto* Thin = WidgetTree->ConstructWidget<USizeBox>();
+        Thin->SetHeightOverride(6.f);
+        Thin->SetContent(Bar);
+        auto* MeterSlot = Line->AddChildToHorizontalBox(Thin);
+        MeterSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        MeterSlot->SetPadding(FMargin(8.f, 0.f, 12.f, 0.f));
+        MeterSlot->SetVerticalAlignment(VAlign_Center);
+
+        Value = MakeText();
+        Value->SetJustification(ETextJustify::Right);
+        auto* ValueWidth = WidgetTree->ConstructWidget<USizeBox>();
+        ValueWidth->SetMinDesiredWidth(89.f);
+        ValueWidth->SetContent(Value);
+        Line->AddChildToHorizontalBox(ValueWidth)->SetVerticalAlignment(VAlign_Center);
+    };
+
+    UProgressBar* Meter = nullptr;
+    UTextBlock* Value = nullptr;
+    AddMeter(NSLOCTEXT("FFRegionHUD", "Health", "Health"), FLinearColor(.49f, .205f, .16f), Meter, Value);
+    HealthMeter = Meter;
+    HealthValue = Value;
+    AddMeter(NSLOCTEXT("FFRegionHUD", "Stamina", "Stamina"), FLinearColor(.29f, .39f, .23f), Meter, Value);
+    StaminaMeter = Meter;
+    StaminaValue = Value;
+}
+
+bool UFFRegionHUD::BuildNavigation(UCanvasPanel& Root)
+{
+    auto* Backing = WidgetTree->FindWidget<UBorder>(TEXT("ProgressShade"));
+    auto* Edge = WidgetTree->FindWidget<UBorder>(TEXT("ProgressEdge"));
+    auto* BackingSlot = Backing ? Cast<UCanvasPanelSlot>(Backing->Slot) : nullptr;
+    if (!BackingSlot || Backing->GetParent() != &Root || Backing->HasAnyChildren() ||
+        !Edge || Edge->GetParent() != &Root || !Experience || !Effects || !Supplies)
+    {
+        return false;
+    }
+
+    auto* Column = WidgetTree->ConstructWidget<USizeBox>();
+    NavigationColumn = Column;
+    Column->SetVisibility(ESlateVisibility::HitTestInvisible);
+    auto* Anchor = Root.AddChildToCanvas(Column);
+    Anchor->SetLayout(BackingSlot->GetLayout());
+    Anchor->SetZOrder(BackingSlot->GetZOrder());
+    Anchor->SetAutoSize(true);
+    NavigationMaxWidth = static_cast<float>(BackingSlot->GetSize().X);
+
+    auto* Rows = WidgetTree->ConstructWidget<UVerticalBox>();
+    Column->SetContent(Rows);
+    auto* MapAndTime = WidgetTree->ConstructWidget<UVerticalBox>();
+    MapReadout = MapAndTime;
+    auto* MapRow = Rows->AddChildToVerticalBox(MapAndTime);
+    MapRow->SetHorizontalAlignment(HAlign_Right);
+    MapRow->SetPadding(FMargin(0.f, 0.f, 0.f, 11.f));
+
+    auto* Square = WidgetTree->ConstructWidget<USizeBox>();
+    MapSize = Square;
+    MapAndTime->AddChildToVerticalBox(Square);
+    auto* Face = WidgetTree->ConstructWidget<UOverlay>();
+    Square->SetContent(Face);
+
+    auto* Host = WidgetTree->ConstructWidget<UNativeWidgetHost>();
+    Minimap = SNew(SFFRegionMinimap);
+    Host->SetContent(Minimap.ToSharedRef());
+    auto* HostSlot = Face->AddChildToOverlay(Host);
+    HostSlot->SetHorizontalAlignment(HAlign_Fill);
+    HostSlot->SetVerticalAlignment(VAlign_Fill);
+
+    auto* Name = WidgetTree->ConstructWidget<UTextBlock>();
+    Name->SetFont(TrailTitle->GetFont());
+    Name->SetFontSize(17.f);
+    Name->SetText(NSLOCTEXT("FFRegionHUD", "VerdantWilds", "Verdant Wilds"));
+    Name->SetColorAndOpacity(HudInk);
+    Name->SetShadowColorAndOpacity(FLinearColor::Black);
+    Name->SetShadowOffset(FVector2D(0.f, 1.f));
+    auto* Label = Face->AddChildToOverlay(Name);
+    Label->SetPadding(FMargin(0.f, 0.f, 0.f, 20.f));
+    Label->SetHorizontalAlignment(HAlign_Center);
+    Label->SetVerticalAlignment(VAlign_Bottom);
+
+    auto* ClockShade = WidgetTree->ConstructWidget<UBorder>();
+    ClockShade->SetBrushColor(HudShade);
+    ClockShade->SetPadding(FMargin(14.f, 3.f));
+    auto* ClockRow = MapAndTime->AddChildToVerticalBox(ClockShade);
+    ClockRow->SetHorizontalAlignment(HAlign_Center);
+    ClockRow->SetPadding(FMargin(0.f, 4.f, 0.f, 0.f));
+
+    auto* Clock = WidgetTree->ConstructWidget<UTextBlock>();
+    ClockText = Clock;
+    Clock->SetFont(Objective->GetFont());
+    Clock->SetFontSize(19.f);
+    Clock->SetColorAndOpacity(HudInk);
+    ClockShade->SetContent(Clock);
+
+    // The existing status text still belongs to the right column. Flow it
+    // below the map so longer effect and practice text has room to wrap.
+    if (UWidget* Rule = WidgetTree->FindWidget(TEXT("ProgressRule")))
+    {
+        Rule->RemoveFromParent();
+    }
+    Edge->RemoveFromParent();
+    Rows->AddChildToVerticalBox(Backing);
+    Backing->SetBrushColor(HudShade);
+    Backing->SetPadding(FMargin(NavigationInset, 12.f));
+    Backing->SetHorizontalAlignment(HAlign_Fill);
+    auto* Status = WidgetTree->ConstructWidget<UVerticalBox>();
+    Backing->SetContent(Status);
+    for (UTextBlock* Line : {Experience.Get(), Effects.Get(), Supplies.Get()})
+    {
+        Status->AddChildToVerticalBox(Line)->SetPadding(FMargin(0.f, 1.f, 0.f, 2.f));
+        Line->SetAutoWrapText(false);
+        Line->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+        Line->SetFontSize(16.f);
+        Line->SetColorAndOpacity(HudInk);
+    }
+    return true;
+}
+
+void UFFRegionHUD::UpdateCornerWidths()
 {
     if (!TrailCard)
     {
         return;
     }
 
-    // The card uses its designed width when space permits. On narrower screens
-    // cap it within the left portion of the viewport and give the excess to wrapping.
     const float Scale = FMath::Max(UWidgetLayoutLibrary::GetViewportScale(this), UE_SMALL_NUMBER);
     const double ViewportWidth = UWidgetLayoutLibrary::GetViewportSize(this).X / Scale;
-    const double Left = CastChecked<UCanvasPanelSlot>(TrailCard->Slot)->GetPosition().X;
-    const float Width = ViewportWidth > 0.0
-        ? static_cast<float>(FMath::Clamp(ViewportWidth * .45 - Left, 1.0, static_cast<double>(TrailMaxWidth)))
-        : TrailMaxWidth;
-    if (FMath::IsNearlyEqual(Width, TrailCard->GetWidthOverride()))
+    auto FitWidth = [&](const USizeBox& Card, float Desired)
     {
-        return;
+        const double Offset = FMath::Abs(CastChecked<UCanvasPanelSlot>(Card.Slot)->GetPosition().X);
+        return ViewportWidth > 0.0
+            ? static_cast<float>(FMath::Clamp(ViewportWidth * .43 - Offset, 1.0, static_cast<double>(Desired)))
+            : Desired;
+    };
+
+    const float LeftWidth = FitWidth(*TrailCard, TrailMaxWidth);
+    if (!FMath::IsNearlyEqual(LeftWidth, TrailCard->GetWidthOverride()))
+    {
+        TrailCard->SetWidthOverride(LeftWidth);
+        const float TextWidth = FMath::Max(1.f, LeftWidth - 2.f * TrailInset);
+        if (!NavigationColumn)
+        {
+            TrailTitle->SetWrapTextAt(TextWidth);
+        }
+        for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+        {
+            Row->SetWrapTextAt(TextWidth);
+        }
     }
 
-    TrailCard->SetWidthOverride(Width);
-    const float TextWidth = FMath::Max(1.f, Width - 2.f * TrailInset);
-    TrailTitle->SetWrapTextAt(FMath::Max(1.f, TextWidth - TrailTitleInset));
-    for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+    if (NavigationColumn)
     {
-        Row->SetWrapTextAt(TextWidth);
+        const float RightWidth = FitWidth(*NavigationColumn, NavigationMaxWidth);
+        if (!FMath::IsNearlyEqual(RightWidth, NavigationColumn->GetWidthOverride()))
+        {
+            NavigationColumn->SetWidthOverride(RightWidth);
+            const float Diameter = FMath::Min(212.f, RightWidth);
+            MapSize->SetWidthOverride(Diameter);
+            MapSize->SetHeightOverride(Diameter);
+            for (UTextBlock* Row : {Experience.Get(), Effects.Get(), Supplies.Get()})
+            {
+                Row->SetWrapTextAt(FMath::Max(1.f, RightWidth - 2.f * NavigationInset));
+            }
+        }
+    }
+}
+
+void UFFRegionHUD::UpdateCornerReadouts(const FFFRegionView& View, const FFFHomestead& Home)
+{
+    const APawn* Pawn = GetOwningPlayerPawn();
+    const UFFCombatComponent* Combat = Pawn ? Pawn->FindComponentByClass<UFFCombatComponent>() : nullptr;
+    if (VitalRows)
+    {
+        const bool bReady = Combat && Combat->GetMaxHealth() > 0.f && Combat->GetMaxStamina() > 0.f;
+        VitalRows->SetVisibility(bReady ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (bReady)
+        {
+            auto UpdateMeter = [](UProgressBar& Bar, UTextBlock& Value, float Current, float Maximum, bool bRoundUp)
+            {
+                Current = FMath::Clamp(Current, 0.f, Maximum);
+                Bar.SetPercent(Current / Maximum);
+                const int32 Number = bRoundUp ? FMath::CeilToInt(Current) : FMath::FloorToInt(Current);
+                const FString Text = FString::Printf(TEXT("%d / %d"), Number, FMath::RoundToInt(Maximum));
+                if (Value.GetText().ToString() != Text)
+                {
+                    Value.SetText(FText::FromString(Text));
+                }
+            };
+            UpdateMeter(*HealthMeter, *HealthValue, Combat->GetHealth(), Combat->GetMaxHealth(), true);
+            UpdateMeter(*StaminaMeter, *StaminaValue, Combat->GetStamina(), Combat->GetMaxStamina(), false);
+        }
+    }
+
+    if (MapReadout)
+    {
+        const bool bShow = Pawn && View.Title.IsEmpty();
+        MapReadout->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (bShow)
+        {
+            const APlayerController* Controller = GetOwningPlayer();
+            const float Yaw = Controller ? Controller->GetControlRotation().Yaw : Pawn->GetActorRotation().Yaw;
+            Minimap->SetTracking(FVector2D(Pawn->GetActorLocation()), Yaw);
+            // Match the existing homestead clock. Each cycle starts at 06:00.
+            const int32 Minute = (360 + static_cast<int32>(Home.ClockSeconds * 6.)) % 1440;
+            const FString Time = FString::Printf(TEXT("%02d:%02d"), Minute / 60, Minute % 60);
+            if (ClockText->GetText().ToString() != Time)
+            {
+                ClockText->SetText(FText::FromString(Time));
+            }
+        }
     }
 }
 
@@ -297,8 +527,17 @@ void UFFRegionHUD::Display(const FFFRegionView& View, const FFFInventory& Items,
     Write(Weather, View.Conditions);
     if (TrailCard)
     {
-        UpdateTrailWidth();
+        UpdateCornerWidths();
         for (UTextBlock* Row : {Objective.Get(), Direction.Get(), Weather.Get()})
+        {
+            Row->SetVisibility(Row->GetText().IsEmpty() ? ESlateVisibility::Collapsed
+                : ESlateVisibility::HitTestInvisible);
+        }
+    }
+    UpdateCornerReadouts(View, Home);
+    if (NavigationColumn)
+    {
+        for (UTextBlock* Row : {Experience.Get(), Effects.Get(), Supplies.Get()})
         {
             Row->SetVisibility(Row->GetText().IsEmpty() ? ESlateVisibility::Collapsed
                 : ESlateVisibility::HitTestInvisible);
