@@ -193,19 +193,14 @@ void AFFRegionSession::LeavePractice()
 
 void AFFRegionSession::RefreshPractice()
 {
-    const FString SwordName = PracticeSwordName(PracticeQuality);
     if (bPracticeMenu)
     {
-        HUD->PracticePanel(true, bPracticing, Mine->IsFighting(), SwordName, bPracticeBuckler, PracticeNote);
+        HUD->PracticePanel(true, bPracticing, Mine->IsFighting(), PracticeSwordName(PracticeQuality), bPracticeBuckler, PracticeNote);
         return;
     }
     FFFRegionView View;
     DescribeMine(View);
     DescribeBoss(View);
-    View.Experience = TEXT("PRACTICE     /     [ M ]   Menu");
-    View.Effects = SwordName + (bPracticeBuckler ? TEXT(" + Iron buckler") : TEXT(""))
-        + (IsNight() ? TEXT("     /     Night") : TEXT("     /     Day"));
-    View.Supplies = TEXT("Journey paused     /     No saves or rewards");
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     Sword->SetVisibility(false);
     HUD->Display(View);

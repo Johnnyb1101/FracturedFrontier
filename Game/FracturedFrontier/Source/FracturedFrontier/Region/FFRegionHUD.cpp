@@ -19,17 +19,17 @@
 #include "Components/TextBlock.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Widgets/SWidget.h"
 
 namespace
 {
-    constexpr float VitalsWidth = 388.f;
+    constexpr float VitalsWidth = 336.f;
+    constexpr float MinimapDiameter = 212.f;
     constexpr float ContextMaxWidth = 580.f;
     constexpr float ContextInset = 14.f;
-    constexpr float NavigationInset = 21.f;
     const FLinearColor HudShade(.017f, .018f, .018f, .95f);
     const FLinearColor HudBrass(.48f, .37f, .23f);
     const FLinearColor HudInk(.88f, .85f, .79f);
-
 }
 
 void UFFRegionHUD::NativeOnInitialized()
@@ -37,22 +37,29 @@ void UFFRegionHUD::NativeOnInitialized()
     Super::NativeOnInitialized();
 
     auto* Root = Cast<UCanvasPanel>(WidgetTree->RootWidget);
-    auto* Backing = WidgetTree->FindWidget<UBorder>(TEXT("TrailShade"));
-    auto* Anchor = Backing ? Cast<UCanvasPanelSlot>(Backing->Slot) : nullptr;
-    if (!Root || !Anchor || Backing->GetParent() != Root || Backing->HasAnyChildren())
+    auto* TrailShade = WidgetTree->FindWidget(TEXT("TrailShade"));
+    auto* VitalsAnchor = TrailShade ? Cast<UCanvasPanelSlot>(TrailShade->Slot) : nullptr;
+    if (!Root || !VitalsAnchor || TrailShade->GetParent() != Root)
     {
         return;
     }
 
-    BuildVitals(*Root, *Backing, *Anchor);
-    BuildNavigation(*Root);
+    BuildVitals(*Root, *VitalsAnchor);
+    auto* ProgressShade = WidgetTree->FindWidget(TEXT("ProgressShade"));
+    auto* MapAnchor = ProgressShade ? Cast<UCanvasPanelSlot>(ProgressShade->Slot) : nullptr;
+    if (MapAnchor && ProgressShade->GetParent() == Root)
+    {
+        BuildNavigation(*Root, *MapAnchor);
+    }
     BuildContext(*Root);
 
     // The Blueprint still owns the art and controls for active panels. Remove
     // the old standalone widgets so they cannot reappear after a boss scene.
     for (const TCHAR* Name : {
-        TEXT("TrailEdge"), TEXT("SmallSeal"), TEXT("SmallSealInset"), TEXT("RegionName"),
-        TEXT("Objective"), TEXT("Direction"), TEXT("Weather")})
+        TEXT("TrailShade"), TEXT("TrailEdge"), TEXT("SmallSeal"), TEXT("SmallSealInset"), TEXT("RegionName"),
+        TEXT("Objective"), TEXT("Direction"), TEXT("Weather"),
+        TEXT("ProgressShade"), TEXT("ProgressEdge"), TEXT("ProgressRule"),
+        TEXT("Experience"), TEXT("Effects"), TEXT("Supplies")})
     {
         if (UWidget* Widget = WidgetTree->FindWidget(FName(Name)); Widget && Widget->GetParent() == Root)
         {
@@ -76,7 +83,7 @@ void UFFRegionHUD::NativeOnInitialized()
     UpdateWidths();
 }
 
-void UFFRegionHUD::BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanvasPanelSlot& OldAnchor)
+void UFFRegionHUD::BuildVitals(UCanvasPanel& Root, const UCanvasPanelSlot& OldAnchor)
 {
     const FAnchorData Layout = OldAnchor.GetLayout();
     const int32 ZOrder = OldAnchor.GetZOrder();
@@ -89,33 +96,13 @@ void UFFRegionHUD::BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanv
     Anchor->SetAutoSize(true);
     Anchor->SetZOrder(ZOrder);
 
-    Card->SetContent(&Backing);
-    Backing.SetBrushColor(HudShade);
-    Backing.SetPadding(FMargin(12.f, 7.f));
-    Backing.SetHorizontalAlignment(HAlign_Fill);
     auto* Meters = WidgetTree->ConstructWidget<UVerticalBox>();
-    Backing.SetContent(Meters);
+    Card->SetContent(Meters);
 
     auto AddMeter = [&](const FText& Name, const FLinearColor& Fill, UProgressBar*& Bar, UTextBlock*& Value)
     {
         auto* Line = WidgetTree->ConstructWidget<UHorizontalBox>();
         Meters->AddChildToVerticalBox(Line)->SetPadding(FMargin(0.f, 1.f, 0.f, 2.f));
-
-        auto MakeText = [&]()
-        {
-            auto* Label = WidgetTree->ConstructWidget<UTextBlock>();
-            Label->SetFont(Interaction->GetFont());
-            Label->SetFontSize(16.f);
-            Label->SetColorAndOpacity(HudInk);
-            return Label;
-        };
-
-        auto* Label = MakeText();
-        Label->SetText(Name);
-        auto* LabelWidth = WidgetTree->ConstructWidget<USizeBox>();
-        LabelWidth->SetWidthOverride(92.f);
-        LabelWidth->SetContent(Label);
-        Line->AddChildToHorizontalBox(LabelWidth)->SetVerticalAlignment(VAlign_Center);
 
         FProgressBarStyle Style;
         Style.SetBackgroundImage(FSlateColorBrush(FLinearColor(.075f, .075f, .067f)));
@@ -134,13 +121,23 @@ void UFFRegionHUD::BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanv
         Thin->SetContent(Rim);
         auto* MeterSlot = Line->AddChildToHorizontalBox(Thin);
         MeterSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        MeterSlot->SetPadding(FMargin(8.f, 0.f, 10.f, 0.f));
+        MeterSlot->SetPadding(FMargin(0.f, 0.f, 10.f, 0.f));
         MeterSlot->SetVerticalAlignment(VAlign_Center);
 
-        Value = MakeText();
+#if WITH_ACCESSIBILITY
+        Bar->TakeWidget()->SetAccessibleBehavior(EAccessibleBehavior::Custom, Name);
+#endif
+
+        auto ValueFont = Interaction->GetFont();
+        ValueFont.OutlineSettings.OutlineSize = 2;
+        ValueFont.OutlineSettings.OutlineColor = FLinearColor(.012f, .014f, .012f);
+        Value = WidgetTree->ConstructWidget<UTextBlock>();
+        Value->SetFont(ValueFont);
+        Value->SetFontSize(17.f);
+        Value->SetColorAndOpacity(HudInk);
         Value->SetJustification(ETextJustify::Right);
         auto* ValueWidth = WidgetTree->ConstructWidget<USizeBox>();
-        ValueWidth->SetWidthOverride(98.f);
+        ValueWidth->SetWidthOverride(91.f);
         ValueWidth->SetContent(Value);
         Line->AddChildToHorizontalBox(ValueWidth)->SetVerticalAlignment(VAlign_Center);
     };
@@ -155,33 +152,15 @@ void UFFRegionHUD::BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanv
     StaminaValue = Value;
 }
 
-bool UFFRegionHUD::BuildNavigation(UCanvasPanel& Root)
+void UFFRegionHUD::BuildNavigation(UCanvasPanel& Root, const UCanvasPanelSlot& OldAnchor)
 {
-    auto* Backing = WidgetTree->FindWidget<UBorder>(TEXT("ProgressShade"));
-    auto* Edge = WidgetTree->FindWidget<UBorder>(TEXT("ProgressEdge"));
-    auto* BackingSlot = Backing ? Cast<UCanvasPanelSlot>(Backing->Slot) : nullptr;
-    if (!BackingSlot || Backing->GetParent() != &Root || Backing->HasAnyChildren() ||
-        !Edge || Edge->GetParent() != &Root || !Experience || !Effects || !Supplies)
-    {
-        return false;
-    }
-
-    auto* Column = WidgetTree->ConstructWidget<USizeBox>();
-    NavigationColumn = Column;
-    Column->SetVisibility(ESlateVisibility::HitTestInvisible);
-    auto* Anchor = Root.AddChildToCanvas(Column);
-    Anchor->SetLayout(BackingSlot->GetLayout());
-    Anchor->SetZOrder(BackingSlot->GetZOrder());
-    Anchor->SetAutoSize(true);
-    NavigationMaxWidth = static_cast<float>(BackingSlot->GetSize().X);
-
-    auto* Rows = WidgetTree->ConstructWidget<UVerticalBox>();
-    Column->SetContent(Rows);
     auto* Map = WidgetTree->ConstructWidget<UVerticalBox>();
     MapReadout = Map;
-    auto* MapRow = Rows->AddChildToVerticalBox(Map);
-    MapRow->SetHorizontalAlignment(HAlign_Right);
-    MapRow->SetPadding(FMargin(0.f, 0.f, 0.f, 11.f));
+    Map->SetVisibility(ESlateVisibility::Collapsed);
+    auto* Anchor = Root.AddChildToCanvas(Map);
+    Anchor->SetLayout(OldAnchor.GetLayout());
+    Anchor->SetZOrder(OldAnchor.GetZOrder());
+    Anchor->SetAutoSize(true);
 
     auto* Name = WidgetTree->ConstructWidget<UTextBlock>();
     Name->SetFont(Interaction->GetFont());
@@ -204,28 +183,6 @@ bool UFFRegionHUD::BuildNavigation(UCanvasPanel& Root)
     Host->SetContent(Minimap.ToSharedRef());
     Square->SetContent(Host);
 
-    // The existing status text still belongs to the right column. Flow it
-    // below the map so longer effect and practice text has room to wrap.
-    if (UWidget* Rule = WidgetTree->FindWidget(TEXT("ProgressRule")))
-    {
-        Rule->RemoveFromParent();
-    }
-    Edge->RemoveFromParent();
-    Rows->AddChildToVerticalBox(Backing);
-    Backing->SetBrushColor(HudShade);
-    Backing->SetPadding(FMargin(NavigationInset, 12.f));
-    Backing->SetHorizontalAlignment(HAlign_Fill);
-    auto* Status = WidgetTree->ConstructWidget<UVerticalBox>();
-    Backing->SetContent(Status);
-    for (UTextBlock* Line : {Experience.Get(), Effects.Get(), Supplies.Get()})
-    {
-        Status->AddChildToVerticalBox(Line)->SetPadding(FMargin(0.f, 1.f, 0.f, 2.f));
-        Line->SetAutoWrapText(false);
-        Line->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
-        Line->SetFontSize(16.f);
-        Line->SetColorAndOpacity(HudInk);
-    }
-    return true;
 }
 
 void UFFRegionHUD::BuildContext(UCanvasPanel& Root)
@@ -260,7 +217,7 @@ void UFFRegionHUD::UpdateWidths()
 {
     const float Scale = FMath::Max(UWidgetLayoutLibrary::GetViewportScale(this), UE_SMALL_NUMBER);
     const double ViewportWidth = UWidgetLayoutLibrary::GetViewportSize(this).X / Scale;
-    auto FitWidth = [&](const USizeBox& Card, float Desired)
+    auto FitWidth = [&](const UWidget& Card, float Desired)
     {
         const double Offset = FMath::Abs(CastChecked<UCanvasPanelSlot>(Card.Slot)->GetPosition().X);
         return ViewportWidth > 0.0
@@ -287,19 +244,13 @@ void UFFRegionHUD::UpdateWidths()
             Notice->SetWrapTextAt(FMath::Max(1.f, Width - 2.f * ContextInset));
         }
     }
-    if (NavigationColumn)
+    if (MapReadout)
     {
-        const float RightWidth = FitWidth(*NavigationColumn, NavigationMaxWidth);
-        if (!FMath::IsNearlyEqual(RightWidth, NavigationColumn->GetWidthOverride()))
+        const float Diameter = FitWidth(*MapReadout, MinimapDiameter);
+        if (!FMath::IsNearlyEqual(Diameter, MapSize->GetWidthOverride()))
         {
-            NavigationColumn->SetWidthOverride(RightWidth);
-            const float Diameter = FMath::Min(212.f, RightWidth);
             MapSize->SetWidthOverride(Diameter);
             MapSize->SetHeightOverride(Diameter);
-            for (UTextBlock* Row : {Experience.Get(), Effects.Get(), Supplies.Get()})
-            {
-                Row->SetWrapTextAt(FMath::Max(1.f, RightWidth - 2.f * NavigationInset));
-            }
         }
     }
 }
@@ -319,7 +270,7 @@ void UFFRegionHUD::UpdateCornerReadouts(const FFFRegionView& View)
                 Current = FMath::Clamp(Current, 0.f, Maximum);
                 Bar.SetPercent(Current / Maximum);
                 const int32 Number = bRoundUp ? FMath::CeilToInt(Current) : FMath::FloorToInt(Current);
-                const FString Text = FString::Printf(TEXT("%d / %d"), Number, FMath::RoundToInt(Maximum));
+                const FString Text = FString::Printf(TEXT("%d/%d"), Number, FMath::RoundToInt(Maximum));
                 if (Value.GetText().ToString() != Text)
                 {
                     Value.SetText(FText::FromString(Text));
@@ -464,19 +415,8 @@ void UFFRegionHUD::Display(const FFFRegionView& View)
         Write(BossVitalText, View.BossName);
         CastChecked<UCanvasPanelSlot>(BossVitalFill->Slot)->SetSize(FVector2D(656. * View.BossFraction, 10.));
     }
-    Write(Experience, View.Experience);
-    Write(Effects, View.Effects);
-    Write(Supplies, View.Supplies);
     UpdateWidths();
     UpdateCornerReadouts(View);
-    if (NavigationColumn)
-    {
-        for (UTextBlock* Row : {Experience.Get(), Effects.Get(), Supplies.Get()})
-        {
-            Row->SetVisibility(Row->GetText().IsEmpty() ? ESlateVisibility::Collapsed
-                : ESlateVisibility::HitTestInvisible);
-        }
-    }
     Write(Interaction, View.Hint);
     Write(Notice, View.Feedback);
     if (ContextCard)

@@ -692,9 +692,6 @@ void AFFRegionSession::Refresh()
     DescribeMenu(View);
     DescribeMine(View);
     DescribeBoss(View);
-#if UE_BUILD_DEVELOPMENT
-    if (!Mine->IsBusy() && !bBellPending) { View.Effects += TEXT("    [ M ]   Practice"); }
-#endif
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     const bool bEquipped = State->GetInventory().IsEquipped();
     if (!bEquipped) { bSwordDrawn = false; }

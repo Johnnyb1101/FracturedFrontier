@@ -15,7 +15,6 @@ class SFFRegionMinimap;
 struct FFFRegionView
 {
     FString Hint, Feedback;
-    FString Experience, Effects, Supplies;
     FString Title, Actions, Detail, Footer;
     FString BossName;
     float BossFraction = 0.f;
@@ -40,8 +39,8 @@ protected:
     virtual void NativeOnInitialized() override;
 
 private:
-    void BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanvasPanelSlot& OldAnchor);
-    bool BuildNavigation(UCanvasPanel& Root);
+    void BuildVitals(UCanvasPanel& Root, const UCanvasPanelSlot& OldAnchor);
+    void BuildNavigation(UCanvasPanel& Root, const UCanvasPanelSlot& OldAnchor);
     void BuildContext(UCanvasPanel& Root);
     void UpdateWidths();
     void UpdateCornerReadouts(const FFFRegionView& View);
@@ -65,16 +64,12 @@ private:
     TObjectPtr<UTextBlock> StaminaValue;
 
     UPROPERTY(Transient)
-    TObjectPtr<USizeBox> NavigationColumn;
-
-    UPROPERTY(Transient)
     TObjectPtr<UVerticalBox> MapReadout;
 
     UPROPERTY(Transient)
     TObjectPtr<USizeBox> MapSize;
 
     TSharedPtr<SFFRegionMinimap> Minimap;
-    float NavigationMaxWidth = 0.f;
 
 #if UE_BUILD_DEVELOPMENT
     TWeakObjectPtr<UCanvasPanel> PracticeOverlay;
@@ -106,15 +101,6 @@ private:
 
     UPROPERTY(meta=(BindWidget))
     TObjectPtr<UBorder> BossVitalFill;
-
-    UPROPERTY(meta=(BindWidgetOptional))
-    TObjectPtr<UTextBlock> Experience;
-
-    UPROPERTY(meta=(BindWidgetOptional))
-    TObjectPtr<UTextBlock> Effects;
-
-    UPROPERTY(meta=(BindWidgetOptional))
-    TObjectPtr<UTextBlock> Supplies;
 
     UPROPERTY(meta=(BindWidget))
     TObjectPtr<UTextBlock> Interaction;
