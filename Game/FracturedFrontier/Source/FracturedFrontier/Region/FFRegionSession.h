@@ -89,6 +89,8 @@ private:
     FFRegionSave::FManualSave ManualSave;
     bool bSavingRecovery = false;
     FString PendingSaveLog;
+    float SaveWarningTime = 0.f;
+    FKey ConfirmLoadKey;
     uint8 BossScene = 0;
     float SceneSeconds = 0.f;
     bool bSkipScene = false;
@@ -172,6 +174,7 @@ private:
     bool Save(bool bRecovery, bool bManual = false);
     bool HasPendingManualSave() const { return ManualSave.IsPending(); }
     void FinishManualSave();
+    void ReportManualSaveFailure();
     void ReportSave(bool bRecovery, const FString& Snapshot);
     FString DescribeState() const;
     void Checkpoint(const FString& Message);
