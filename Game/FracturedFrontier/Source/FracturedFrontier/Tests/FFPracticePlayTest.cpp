@@ -35,7 +35,7 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
     using FCheck = TFunction<bool(AFFRegionSession&, UFFCombatComponent&)>;
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Boss_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         FFRegionSave::FRecord Checkpoint;
         FFFInventory JourneyItems;
         FVector JourneyPosition = FVector::ZeroVector;
@@ -163,12 +163,16 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         return true;
     });
 
+    const FName IronSwordId(TEXT("Item.Sword.Iron"));
     Press(EKeys::R);
-    Wait(TEXT("draw equipped journey sword"), [this, Run](AFFRegionSession& Session, auto&)
+    Wait(TEXT("draw equipped journey sword"), [this, Run, IronSwordId](AFFRegionSession& Session, auto&)
     {
         auto* Visual = Session.Player->FindComponentByClass<UFFDuelPresentation>();
         if (!Session.bSwordDrawn || !Visual || Session.Sword->IsVisible()) { return false; }
         TestTrue(TEXT("Drawing does not change the inventory"), Session.State->GetInventory() == Run->JourneyItems);
+        const FFFEquipmentView Drawn = Session.GetEquipmentView();
+        TestTrue(TEXT("Drawing leaves main-hand slot 1 active"), Drawn.bDrawn && Drawn.ActiveMain == EFFQuickSlot::Main1);
+        TestEqual(TEXT("Drawing preserves the slot 1 assignment"), Drawn.Bindings[0], IronSwordId);
         TestFalse(TEXT("Exploration carries no practice buckler"), Visual->HasPlayerBuckler());
         TArray<UFFDuelPresentation*> Presentations;
         Session.Player->GetComponents(Presentations);
@@ -176,11 +180,15 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         return true;
     });
     Press(EKeys::R);
-    Wait(TEXT("sheathe equipped journey sword"), [this, Run](AFFRegionSession& Session, auto&)
+    Wait(TEXT("sheathe equipped journey sword"), [this, Run, IronSwordId](AFFRegionSession& Session, auto&)
     {
         if (Session.bSwordDrawn || !Session.Sword->IsVisible()) { return false; }
         TestNull(TEXT("Sheathing removes hand presentation"), Session.Player->FindComponentByClass<UFFDuelPresentation>());
         TestTrue(TEXT("Sheathing does not unequip the sword"), Session.State->GetInventory() == Run->JourneyItems);
+        const FFFEquipmentView Sheathed = Session.GetEquipmentView();
+        TestTrue(TEXT("Sheathing leaves main-hand slot 1 active"),
+            !Sheathed.bDrawn && Sheathed.ActiveMain == EFFQuickSlot::Main1);
+        TestEqual(TEXT("Sheathing preserves the slot 1 assignment"), Sheathed.Bindings[0], IronSwordId);
         return true;
     });
     Press(EKeys::R);
@@ -571,10 +579,42 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         return true;
     });
 
-    Press(EKeys::G);
+    Wait(TEXT("protect a drawn sword when the pack is full"), [this, IronSwordId](AFFRegionSession& Session, auto&)
+    {
+        auto& Items = Session.State->EditInventory();
+        const FFFEquipmentView Before = Session.GetEquipmentView();
+        TestTrue(TEXT("Fill the last two pack slots with herbs and an ember"),
+            Items.TryGather(5, Items.GetRevision()).IsEmpty() && Items.TryGather(6, Items.GetRevision()).IsEmpty()
+            && Items.GetSlots() == FFFInventory::PackSlots);
+        TestFalse(TEXT("A drag expires after gathering"),
+            Session.TryAssignQuickSlot(EFFQuickSlot::Main3, IronSwordId, Before.Stamp).IsEmpty());
+        const FFFEquipmentView Full = Session.GetEquipmentView();
+        TestFalse(TEXT("Clearing into a full pack is refused"),
+            Session.TryClearQuickSlot(EFFQuickSlot::Main1, Full.Stamp).IsEmpty());
+        const FFFEquipmentView After = Session.GetEquipmentView();
+        TestTrue(TEXT("Failed return preserves inventory, binding, stamp and readiness"),
+            Full.Inventory == After.Inventory && Full.Stamp == After.Stamp && After.Bindings[0] == IronSwordId
+            && After.ActiveMain == EFFQuickSlot::Main1 && After.bDrawn);
+        TestTrue(TEXT("Store the timber to make room for the sword"),
+            Items.TryTransfer(EFFItem::Timber, 1, true, Items.GetRevision()).IsEmpty());
+        return true;
+    });
+    Wait(TEXT("clear the active quick slot"), [this](AFFRegionSession& Session, auto&)
+    {
+        const FFFEquipmentView Drawn = Session.GetEquipmentView();
+        TestTrue(TEXT("The journey sword returns in active slot 1"),
+            Drawn.bDrawn && Drawn.ActiveMain == EFFQuickSlot::Main1);
+        TestTrue(TEXT("The active slot can be cleared while the sword is drawn"),
+            Session.TryClearQuickSlot(EFFQuickSlot::Main1, Drawn.Stamp).IsEmpty());
+        return true;
+    });
     Wait(TEXT("unequip a drawn sword"), [this](AFFRegionSession& Session, auto&)
     {
         if (Session.State->GetInventory().IsEquipped()) { return false; }
+        const FFFEquipmentView Cleared = Session.GetEquipmentView();
+        TestFalse(TEXT("Clearing the active slot resets the view's draw state"), Cleared.bDrawn);
+        TestTrue(TEXT("The cleared main-hand slot is empty and inactive"),
+            Cleared.Bindings[0].IsNone() && Cleared.ActiveMain == EFFQuickSlot::None);
         TestFalse(TEXT("Unequipping resets readiness"), Session.bSwordDrawn);
         TestFalse(TEXT("Unequipping hides the back sword"), Session.Sword->IsVisible());
         TestNull(TEXT("Unequipping clears the hand sword"), Session.Player->FindComponentByClass<UFFDuelPresentation>());

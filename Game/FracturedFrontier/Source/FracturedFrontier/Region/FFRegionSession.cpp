@@ -32,6 +32,19 @@ namespace
     static_assert(UE_ARRAY_COUNT(PieceKeys) == FFFHomestead::PieceCount);
     constexpr int32 IronId = 0;
     constexpr int32 ForgeId = 7;
+    const FName IronSwordId(TEXT("Item.Sword.Iron"));
+    const FKey JourneyKeys[] = {EKeys::R, EKeys::V, EKeys::I, EKeys::K, EKeys::L, EKeys::J, EKeys::O,
+        EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Z, EKeys::X,
+        EKeys::H, EKeys::F, EKeys::Enter, EKeys::BackSpace, EKeys::Tab, EKeys::P, EKeys::Y, EKeys::T};
+
+    EFFQuickSlot QuickSlotForKey(FKey Key)
+    {
+        if (Key == EKeys::One) { return EFFQuickSlot::Main1; }
+        if (Key == EKeys::Two) { return EFFQuickSlot::Off2; }
+        if (Key == EKeys::Three) { return EFFQuickSlot::Main3; }
+        if (Key == EKeys::Four) { return EFFQuickSlot::Off4; }
+        return EFFQuickSlot::None;
+    }
 }
 
 AFFRegionSession::AFFRegionSession()
@@ -120,22 +133,17 @@ void AFFRegionSession::BeginPlay()
     }
     InitializeDay();
     WorldId = FGuid::NewGuid();
+    EquipmentGeneration = FGuid::NewGuid();
     AddTickPrerequisiteActor(PC.Get());
     EnableInput(PC.Get());
-    for (const FKey& Key : {EKeys::R, EKeys::V, EKeys::I, EKeys::K, EKeys::L, EKeys::J, EKeys::O,
-        EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Z, EKeys::X,
-        EKeys::H, EKeys::F, EKeys::Enter, EKeys::BackSpace, EKeys::G, EKeys::P, EKeys::Y, EKeys::T})
+    for (const FKey& Key : JourneyKeys)
     {
-        [[maybe_unused]] FInputKeyBinding& Binding = InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey);
-#if UE_BUILD_DEVELOPMENT
-        Binding.bExecuteWhenPaused = Key == EKeys::One || Key == EKeys::Two || Key == EKeys::Three
-            || Key == EKeys::Four || Key == EKeys::Five;
-#endif
+        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey).bExecuteWhenPaused = true;
     }
 #if UE_BUILD_DEVELOPMENT
     for (const FKey& Key : {EKeys::M, EKeys::Six, EKeys::Seven})
     {
-        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::PracticeKey).bExecuteWhenPaused = true;
+        InputComponent->BindKey(Key, IE_Released, this, &ThisClass::QueueKey).bExecuteWhenPaused = true;
     }
 #endif
     for (const FKey& Key : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::MiddleMouseButton})
@@ -152,6 +160,7 @@ void AFFRegionSession::BeginPlay()
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
     FinishManualSave();
+    if (bEquipmentMenu && PC.IsValid()) { PC->SetPause(false); }
 #if UE_BUILD_DEVELOPMENT
     if (bPracticeMenu && PC.IsValid()) { PC->SetPause(false); }
 #endif
@@ -173,12 +182,180 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
+EFFQuickSlot AFFRegionSession::GetSwordSlot() const
+{
+    // An already-equipped sword from a pre-binding inventory occupies the first main slot.
+    return SwordSlot == EFFQuickSlot::None && State->GetInventory().IsEquipped()
+        ? EFFQuickSlot::Main1 : SwordSlot;
+}
+
+FFFEquipmentStamp AFFRegionSession::EquipmentStamp() const
+{
+    return {EquipmentGeneration, State->GetInventory().GetRevision()};
+}
+
+FFFEquipmentView AFFRegionSession::GetEquipmentView() const
+{
+    FFFEquipmentView View;
+    if (!IsInGameThread() || !bReady || !State.IsValid()) { return View; }
+    View.Stamp = EquipmentStamp();
+    View.Inventory = State->GetInventory();
+    if (FFEquipment::OwnsSword(View.Inventory))
+    {
+        View.Owned.Add(FFFOwnedEquipment{IronSwordId, EFFItem::Sword, {EFFQuickSlot::Main1, EFFQuickSlot::Main3}});
+        const EFFQuickSlot Assigned = GetSwordSlot();
+        if (FFEquipment::IsMainSlot(Assigned))
+        {
+            View.Bindings[static_cast<int32>(Assigned) - 1] = IronSwordId;
+            if (View.Inventory.IsEquipped())
+            {
+                View.ActiveMain = Assigned;
+                View.bDrawn = bSwordDrawn;
+            }
+        }
+    }
+    return View;
+}
+
+bool AFFRegionSession::CanChangeEquipment() const
+{
+    return IsInGameThread() && bReady && State.IsValid() && State->HasAuthority() && Player.IsValid()
+        && PC.IsValid() && (bEquipmentMenu || !PC->IsPaused()) && !JourneySuspended()
+        && !BossScene && !bBellPending && !Mine->IsBusy() && !bRollRequested && RockfallTime <= 0.f
+        && PendingCheckpoint.IsEmpty() && TransitionFrame != GFrameCounter
+        && !bAtForge && !OpenChest.IsValid() && !OpenAnchor.IsValid() && !bBuilding && !bSpecialties;
+}
+
+FText AFFRegionSession::CheckEquipmentRequest(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp) const
+{
+    if (!CanChangeEquipment()) { return FText::FromString(TEXT("Cannot change equipment right now")); }
+    if (Stamp != EquipmentStamp()) { return FText::FromString(TEXT("Pack changed. Select the item again.")); }
+    if (QuickSlot == EFFQuickSlot::None) { return FText::FromString(TEXT("No slot assigned")); }
+    if (!FFEquipment::IsMainSlot(QuickSlot)) { return FText::FromString(TEXT("No compatible off-hand item")); }
+    if (!FFEquipment::OwnsSword(State->GetInventory())) { return FText::FromString(TEXT("Forge an iron sword first")); }
+    return FText::GetEmpty();
+}
+
+void AFFRegionSession::EquipmentChanged()
+{
+    EquipmentGeneration = FGuid::NewGuid();
+    Refresh();
+    LogState(TEXT("Changed equipment"));
+}
+
+FText AFFRegionSession::TryAssignQuickSlot(EFFQuickSlot QuickSlot, FName ItemId, const FFFEquipmentStamp& Stamp)
+{
+    const FText Error = CheckEquipmentRequest(QuickSlot, Stamp);
+    if (!Error.IsEmpty()) { return Error; }
+    if (ItemId != IronSwordId) { return FText::FromString(TEXT("Item unavailable")); }
+    if (GetSwordSlot() != QuickSlot)
+    {
+        SwordSlot = QuickSlot;
+        EquipmentChanged();
+    }
+    return FText::GetEmpty();
+}
+
+FText AFFRegionSession::TryClearQuickSlot(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp)
+{
+    const FText Error = CheckEquipmentRequest(QuickSlot, Stamp);
+    if (!Error.IsEmpty()) { return Error; }
+    if (GetSwordSlot() != QuickSlot) { return FText::FromString(TEXT("Slot is empty")); }
+    auto& Items = State->EditInventory();
+    if (Items.IsEquipped())
+    {
+        // TryEquip commits only if the pack can take the sword. Keep the binding on failure.
+        const FText PackError = Items.TryEquip(Stamp.InventoryRevision);
+        if (!PackError.IsEmpty()) { return PackError; }
+    }
+    SwordSlot = EFFQuickSlot::None;
+    bSwordDrawn = false;
+    EquipmentChanged();
+    return FText::GetEmpty();
+}
+
+FText AFFRegionSession::TryActivateQuickSlot(EFFQuickSlot QuickSlot, const FFFEquipmentStamp& Stamp)
+{
+    const FText Error = CheckEquipmentRequest(QuickSlot, Stamp);
+    if (!Error.IsEmpty()) { return Error; }
+    if (bEquipmentMenu) { return FText::FromString(TEXT("Close the pack to equip")); }
+    if (GetSwordSlot() != QuickSlot) { return FText::FromString(TEXT("Empty slot. Use Tab to assign.")); }
+    auto& Items = State->EditInventory();
+    if (Items.IsEquipped()) { return FText::GetEmpty(); }
+    const FText EquipError = Items.TryEquip(Stamp.InventoryRevision);
+    if (!EquipError.IsEmpty()) { return EquipError; }
+    EquipmentChanged();
+    return FText::GetEmpty();
+}
+
+bool AFFRegionSession::SetEquipmentMenuOpen(bool bOpen)
+{
+    if (!IsInGameThread() || !PC.IsValid()) { return false; }
+    if (bEquipmentMenu == bOpen) { return true; }
+    if (bOpen && (!CanChangeEquipment() || GetNetMode() != NM_Standalone)) { return false; }
+    PC->SetPause(bOpen);
+    if (PC->IsPaused() != bOpen) { return false; }
+    ConsumeHeldKeys();
+    PendingKeys.Reset();
+    TransitionFrame = GFrameCounter;
+    bEquipmentMenu = bOpen;
+    EquipmentError.Reset();
+    EquipmentGeneration = FGuid::NewGuid();
+    Refresh();
+    return true;
+}
+
+void AFFRegionSession::ConsumeHeldKeys()
+{
+    if (!PC.IsValid()) { return; }
+    // A key held across either edge belongs to the previous mode until it is released.
+    for (const FKey& Key : JourneyKeys)
+    {
+        if (PC->IsInputKeyDown(Key)) { ConsumedReleases.Add(Key); }
+    }
+#if UE_BUILD_DEVELOPMENT
+    for (const FKey& Key : {EKeys::M, EKeys::Six, EKeys::Seven})
+    {
+        if (PC->IsInputKeyDown(Key)) { ConsumedReleases.Add(Key); }
+    }
+#endif
+}
+
+void AFFRegionSession::EquipmentKey(FKey Key)
+{
+    if (Key == EKeys::Tab)
+    {
+        SetEquipmentMenuOpen(!bEquipmentMenu);
+        return;
+    }
+    const EFFQuickSlot QuickSlot = QuickSlotForKey(Key);
+    if (QuickSlot == EFFQuickSlot::None && Key != EKeys::BackSpace) { return; }
+    const FText Error = Key == EKeys::BackSpace ? TryClearQuickSlot(GetSwordSlot(), EquipmentStamp())
+        : TryAssignQuickSlot(QuickSlot, IronSwordId, EquipmentStamp());
+    EquipmentError = Error.ToString();
+    Refresh();
+}
+
 void AFFRegionSession::QueueKey(FKey Key)
 {
+    if (ConsumedReleases.Remove(Key) || !bReady || !PC.IsValid()) { return; }
+    if (bEquipmentMenu)
+    {
+        if (TransitionFrame != GFrameCounter) { EquipmentKey(Key); }
+        return;
+    }
 #if UE_BUILD_DEVELOPMENT
-    if (bPracticeMenu) { PracticeKey(Key); return; }
-    if (bPracticing || (PC.IsValid() && PC->IsPaused())) { return; }
+    if (bPracticeMenu || Key == EKeys::M || Key == EKeys::Six || Key == EKeys::Seven)
+    {
+        const bool bWasOpen = bPracticeMenu;
+        PracticeKey(Key);
+        if (bWasOpen != bPracticeMenu) { ConsumeHeldKeys(); }
+        return;
+    }
+    if (bPracticing) { return; }
 #endif
+    if (PC->IsPaused()) { return; }
+    if (Key == EKeys::Tab) { EquipmentKey(Key); return; }
     if (BossScene)
     {
         if (Key == EKeys::Enter && (Progress.SeenScenes & BossScene)) { bSkipScene = true; }
@@ -195,6 +372,7 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     SaveWarningTime = FMath::Max(0.f, SaveWarningTime - DeltaSeconds);
     if (ManualSave.IsReady()) { FinishManualSave(); }
+    if (bEquipmentMenu) { return; }
     if (!bReady || !Player.IsValid() || !State.IsValid() || !PC.IsValid() || !IsValid(Forge) || !IsValid(Deposit))
     {
         BossView->StopScene();
@@ -232,6 +410,7 @@ void AFFRegionSession::Tick(float DeltaSeconds)
     if (bPracticing)
     {
         UpdatePractice(DeltaSeconds);
+        if (bPracticeMenu) { ConsumeHeldKeys(); } // The round ended and opened Practice automatically.
         return;
     }
 #endif
@@ -256,6 +435,8 @@ void AFFRegionSession::Tick(float DeltaSeconds)
 
 void AFFRegionSession::CloseMenu()
 {
+    ConsumeHeldKeys();
+    TransitionFrame = GFrameCounter;
     bAtForge = false;
     OpenChest.Reset();
     OpenAnchor.Reset();
@@ -268,7 +449,7 @@ void AFFRegionSession::CloseMenu()
 
 void AFFRegionSession::HandleKey(FKey Key)
 {
-    if (JourneySuspended() || !State->HasAuthority() || BossScene || Mine->IsBusy()
+    if (bEquipmentMenu || JourneySuspended() || !State->HasAuthority() || BossScene || Mine->IsBusy()
         || TransitionFrame == GFrameCounter || RockfallTime > 0.f)
     {
         return;
@@ -377,23 +558,9 @@ void AFFRegionSession::HandleKey(FKey Key)
             Notify(TEXT("Press H to finish building first"));
         }
     }
-    else if (Key == EKeys::G)
-    {
-        const FText Error = Items.TryEquip(Items.GetRevision());
-        if (Error.IsEmpty())
-        {
-            bSwordDrawn = false;
-            Notify(Items.IsEquipped() ? TEXT("Iron sword equipped") : TEXT("Iron sword returned to pack"));
-            LogState(TEXT("Changed equipment"));
-        }
-        else
-        {
-            Notify(Error.ToString());
-        }
-    }
     else if (Key == EKeys::R && !bAtForge && !OpenChest.IsValid() && !OpenAnchor.IsValid())
     {
-        if (!Items.IsEquipped()) { Notify(TEXT("Equip a sword with G first")); }
+        if (!Items.IsEquipped()) { Notify(TEXT("Assign with Tab, then equip with 1 or 3")); }
         else
         {
             bSwordDrawn = !bSwordDrawn;
@@ -431,7 +598,7 @@ void AFFRegionSession::HandleKey(FKey Key)
             }
             if (Recipe == EFFRecipe::Forge)
             {
-                NotifyAward(TEXT("Iron sword forged   /   G to equip"), FFFRegionProgress::Forge);
+                NotifyAward(TEXT("Iron sword forged   /   I to close, Tab to assign"), FFFRegionProgress::Forge);
                 LogState(TEXT("Forged"));
             }
             else if (Recipe == EFFRecipe::Temper)
@@ -454,6 +621,11 @@ void AFFRegionSession::HandleKey(FKey Key)
         {
             Notify(TEXT("Close storage with I first"));
         }
+    }
+    else if (const EFFQuickSlot QuickSlot = QuickSlotForKey(Key); QuickSlot != EFFQuickSlot::None)
+    {
+        const FText Error = TryActivateQuickSlot(QuickSlot, EquipmentStamp());
+        Notify(Error.IsEmpty() ? TEXT("Sword equipped   /   [ R ] Draw or stow") : Error.ToString());
     }
     else if (Key == EKeys::K || Key == EKeys::J)
     {
@@ -599,7 +771,21 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
 {
     const auto& Items = State->GetInventory();
     if (bSpecialties || Mine->IsRolling()) { return; }
-    if (bBuilding)
+    if (bEquipmentMenu)
+    {
+        const EFFQuickSlot Assigned = GetSwordSlot();
+        const TCHAR* SwordName = !FFEquipment::OwnsSword(Items) ? TEXT("Empty")
+            : Items.GetQuality() == 2 ? TEXT("Tempered sword") : TEXT("Iron sword");
+        View.Title = TEXT("PACK   /   Equipment");
+        View.Actions = FString::Printf(TEXT("%s    /    %s\n\n[ 1 ]   %s       [ 2 ]   Empty\n[ 3 ]   %s       [ 4 ]   Empty"),
+            SwordName, Items.IsEquipped() ? TEXT("Equipped") : TEXT("Not equipped"),
+            Assigned == EFFQuickSlot::Main1 ? SwordName : TEXT("Empty"),
+            Assigned == EFFQuickSlot::Main3 ? SwordName : TEXT("Empty"));
+        View.Detail = !EquipmentError.IsEmpty() ? EquipmentError : !FFEquipment::OwnsSword(Items)
+            ? TEXT("Forge a sword to assign it here.") : TEXT("Assign with 1 or 3. Press it again after closing to equip.");
+        View.Footer = TEXT("Backspace   Clear assignment      Tab   Close");
+    }
+    else if (bBuilding)
     {
         View.Title = FString::Printf(TEXT("BUILD   /   %s"), PieceNames[static_cast<int32>(SelectedPiece)]);
         for (int32 Id = 0; Id < FFFHomestead::PieceCount; ++Id)
@@ -692,7 +878,7 @@ void AFFRegionSession::Refresh()
     DescribeMenu(View);
     DescribeMine(View);
     DescribeBoss(View);
-    if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
+    if (!bEquipmentMenu && FeedbackTime > 0.f) { View.Feedback = Feedback; }
     const bool bEquipped = State->GetInventory().IsEquipped();
     if (!bEquipped) { bSwordDrawn = false; }
     Mine->RefreshExplorationSword(bSwordDrawn);
@@ -725,21 +911,29 @@ FString AFFRegionSession::GetSlot(bool bRecovery) const
     {
         return Slot;
     }
-    return Slot.Replace(TEXT("FF_Region_Boss"), TEXT("FF_Region_Boss_Recovery"));
+    return Slot.Replace(TEXT("FF_Region_Equipment"), TEXT("FF_Region_Equipment_Recovery"));
 }
 
 namespace
 {
-    FFRegionSave::EResult ReadJourney(const FString& SlotName, FFRegionSave::FRecord& Record, bool& bImport)
+    enum class EJourneySource { Current, Boss, EarlierLayout };
+
+    FFRegionSave::EResult ReadJourney(const FString& SlotName, FFRegionSave::FRecord& Record, EJourneySource& Source)
     {
         using FFRegionSave::EResult;
         EResult Result = FFRegionSave::Load(SlotName, Record);
-        bImport = Result == EResult::Missing;
+        Source = EJourneySource::Current;
+        if (Result == EResult::Missing)
+        {
+            Source = EJourneySource::Boss;
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Equipment"), TEXT("FF_Region_Boss")), Record);
+        }
         // Do not fall through a damaged, protected or unknown format to a much older journey.
         for (const TCHAR* Earlier : {TEXT("FF_Region_Night"), TEXT("FF_Region_Mine"), TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")})
         {
             if (Result != EResult::Missing) { break; }
-            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Boss"), Earlier), Record);
+            Source = EJourneySource::EarlierLayout;
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Equipment"), Earlier), Record);
         }
         return Result;
     }
@@ -793,6 +987,7 @@ bool AFFRegionSession::Save(bool bRecovery, bool bManual)
     Record.Position = Player->GetActorLocation();
     Record.Yaw = PC->GetControlRotation().Yaw;
     Record.Inventory = State->GetInventory();
+    Record.SwordSlot = GetSwordSlot();
     Record.Home = Camp->Home;
     Record.Home.Position = Record.Position;
     Record.VigorSeconds = VigorSeconds;
@@ -801,8 +996,13 @@ bool AFFRegionSession::Save(bool bRecovery, bool bManual)
     Record.Health = Mine->Health();
     const FString TargetSlot = GetSlot(bRecovery);
     FFRegionSave::FRecord Source;
-    bool bImport = false;
-    const auto Prior = ReadJourney(TargetSlot, Source, bImport);
+    EJourneySource Origin;
+    const auto Prior = ReadJourney(TargetSlot, Source, Origin);
+    if (Prior == FFRegionSave::EResult::Protected)
+    {
+        Notify(bRecovery ? TEXT("Recovery files protected") : TEXT("Save protected. Use J for a copy."));
+        return false;
+    }
     if (Prior != FFRegionSave::EResult::Missing && (Source.WorldId != Record.WorldId || Source.PlayerId != Record.PlayerId))
     {
         Notify(bRecovery ? TEXT("Load your existing copy with O first") : TEXT("Load with L first. Existing journey preserved."));
@@ -850,8 +1050,8 @@ void AFFRegionSession::Load(bool bRecovery)
     using FFRegionSave::EResult;
     FFRegionSave::FRecord Record;
     const FString TargetSlot = GetSlot(bRecovery);
-    bool bImport = false;
-    const EResult Result = ReadJourney(TargetSlot, Record, bImport);
+    EJourneySource Origin;
+    const EResult Result = ReadJourney(TargetSlot, Record, Origin);
     if (Result != EResult::Success && Result != EResult::Recovered && Result != EResult::Protected)
     {
         Notify(Result == EResult::Missing ? TEXT("No save in this slot") : TEXT("Save unreadable or incompatible. Files preserved."));
@@ -859,7 +1059,7 @@ void AFFRegionSession::Load(bool bRecovery)
     }
     // Reject an obstructed snapshot before touching the current player's identity or inventory.
     // The original path used to be flat. Only an older layout can need a relocation.
-    const bool bRelocate = bImport && !IsSafePosition(Record.Position, true);
+    const bool bRelocate = Origin == EJourneySource::EarlierLayout && !IsSafePosition(Record.Position, true);
     if (bRelocate)
     {
         Record.Position = FVector(-625., 0., Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.15);
@@ -894,6 +1094,8 @@ void AFFRegionSession::Load(bool bRecovery)
     VigorSeconds = Record.VigorSeconds;
     TonicSeconds = Record.TonicSeconds;
     UpdatePreparation();
+    SwordSlot = Record.SwordSlot;
+    EquipmentGeneration = FGuid::NewGuid();
     bSwordDrawn = false;
     Mine->Reset(Record.Health);
     PendingCheckpoint.Reset();
@@ -905,7 +1107,7 @@ void AFFRegionSession::Load(bool bRecovery)
     RefreshSites();
     UpdateLighting();
     LogState(bRecovery ? TEXT("Loaded copy") : TEXT("Loaded"));
-    if (bImport)
+    if (Origin != EJourneySource::Current && Result != EResult::Protected)
     {
         Notify(bRelocate ? TEXT("Trail changed. Returned to camp with your supplies. Original preserved.")
             : TEXT("Journey imported. Original preserved. K saves your new journey."));
@@ -938,7 +1140,7 @@ void AFFRegionSession::LogState(const TCHAR* Event) const
 FString AFFRegionSession::DescribeState() const
 {
     const auto& Items = State->GetInventory();
-    return FString::Printf(TEXT("world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d"),
+    return FString::Printf(TEXT("world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d slot=%d drawn=%d"),
         *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
         Items.GetCount(EFFItem::Ore), Items.GetCount(EFFItem::Ore, true), Items.IsClaimed(IronId),
         Items.GetCount(EFFItem::Timber), Camp->Home.GetStored(EFFItem::Ore),
@@ -948,5 +1150,6 @@ FString AFFRegionSession::DescribeState() const
         Camp->Home.Life, Camp->Home.Caches.Num(), Items.GetDurability(), Mine->Health(),
         Camp->Home.ClockSeconds, IsNight(), Items.GetCount(EFFItem::Herb), Items.GetCount(EFFItem::Tonic),
         TonicSeconds, Progress.bReadText, Progress.Choices,
-        Progress.XPTenths(Progress.Awards(Items, Camp->Home)) / 10., Items.GetQuality(), Progress.bBellSeal, Progress.SeenScenes);
+        Progress.XPTenths(Progress.Awards(Items, Camp->Home)) / 10., Items.GetQuality(), Progress.bBellSeal, Progress.SeenScenes,
+        static_cast<int32>(GetSwordSlot()), bSwordDrawn);
 }

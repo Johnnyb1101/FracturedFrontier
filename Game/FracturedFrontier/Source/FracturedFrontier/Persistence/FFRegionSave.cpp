@@ -14,8 +14,8 @@ namespace FFRegionSave
     namespace
     {
         constexpr uint32 RegionMagic = 0x47524646; // FFRG
-        constexpr uint32 SchemaVersion = 5;
-        constexpr uint32 NightNodes = 0x3454474E; // NGT4, unchanged by the Boss layout
+        constexpr uint32 SchemaVersion = 6;
+        constexpr uint32 NightNodes = 0x3454474E; // NGT4, unchanged since Night
         constexpr uint32 MineNodes = 0x334E494D; // MIN3, home nodes plus Warden reward 6
         constexpr uint32 ValleyIronId = 0x314E5249; // IRN1, mapped to inventory node 0 in layout 1
         constexpr uint32 HomeNodes = 0x324D4954; // TIM2, ore 0/1 and timber 2/3 in layout 2
@@ -30,7 +30,9 @@ namespace FFRegionSave
         // Clock, herb ledgers, packed tonic and effect, rested awards, choices and text.
         constexpr int32 NightBytes = MineBytes + 8 + 16 + 4 + 4 + 2 + 1 + 1;
         static_assert(NightBytes == 1165);
-        constexpr int32 SnapshotBytes = NightBytes + 2; // Bell Seal and completed scenes.
+        constexpr int32 BossBytes = NightBytes + 2; // Bell Seal and completed scenes.
+        constexpr int32 SnapshotBytes = BossBytes + 1; // Iron sword quick slot.
+        static_assert(SnapshotBytes == 1168);
         static_assert(FFFHomestead::PieceCount == 5);
 
         uint32 SlotVersion(const FString& Slot)
@@ -39,13 +41,14 @@ namespace FFRegionSave
             if (Slot.StartsWith(TEXT("FF_Region_Home"), ESearchCase::CaseSensitive)) { return 2; }
             if (Slot.StartsWith(TEXT("FF_Region_Mine"), ESearchCase::CaseSensitive)) { return 3; }
             if (Slot.StartsWith(TEXT("FF_Region_Night"), ESearchCase::CaseSensitive)) { return 4; }
+            if (Slot.StartsWith(TEXT("FF_Region_Boss"), ESearchCase::CaseSensitive)) { return 5; }
             return SchemaVersion;
         }
 
         int32 FormatBytes(uint32 Version)
         {
             return Version == 1 ? LegacyBytes : Version == 2 ? HomeBytes : Version == 3 ? MineBytes
-                : Version == 4 ? NightBytes : SnapshotBytes;
+                : Version == 4 ? NightBytes : Version == 5 ? BossBytes : SnapshotBytes;
         }
 
         bool IsRegionSlot(const FString& Slot, bool bTemporaryOnly = false)
@@ -54,7 +57,8 @@ namespace FFRegionSave
                 FString(TEXT("FF_Region_Home")), FString(TEXT("FF_Region_Home_Recovery")),
                 FString(TEXT("FF_Region_Mine")), FString(TEXT("FF_Region_Mine_Recovery")),
                 FString(TEXT("FF_Region_Night")), FString(TEXT("FF_Region_Night_Recovery")),
-                FString(TEXT("FF_Region_Boss")), FString(TEXT("FF_Region_Boss_Recovery")) })
+                FString(TEXT("FF_Region_Boss")), FString(TEXT("FF_Region_Boss_Recovery")),
+                FString(TEXT("FF_Region_Equipment")), FString(TEXT("FF_Region_Equipment_Recovery")) })
             {
                 if (!bTemporaryOnly && Slot.Equals(Root, ESearchCase::CaseSensitive))
                 {
@@ -122,6 +126,13 @@ struct FFFRegionSnapshot
         const bool bNight = Version >= 4;
         if (!Home.IsValid(Items) || (!bMine && (Home.Life != 1 || Home.bFieldActive || Home.bMineCleared
             || !Home.Caches.IsEmpty() || Items.Durability != Items.GetMaxDurability())))
+        {
+            return false;
+        }
+        // The sole sword may be bound while packed. Equipped means its binding is active.
+        const bool bBound = Value.SwordSlot != EFFQuickSlot::None;
+        if ((!bBound && Items.IsEquipped())
+            || (bBound && (!FFEquipment::IsMainSlot(Value.SwordSlot) || !FFEquipment::OwnsSword(Items))))
         {
             return false;
         }
@@ -310,6 +321,17 @@ struct FFFRegionSnapshot
             || (Version >= 4 && !TransferNight(Ar)) || (Version >= 5 && !TransferBoss(Ar)))
         {
             return false;
+        }
+        // Legacy saves and callers had only the equipped flag. Never infer a missing binding on a v6 read.
+        if ((Version < 6 || Ar.IsSaving()) && Record.Inventory.IsEquipped() && Record.SwordSlot == EFFQuickSlot::None)
+        {
+            Record.SwordSlot = EFFQuickSlot::Main1;
+        }
+        if (Version >= 6)
+        {
+            uint8 Slot = static_cast<uint8>(Record.SwordSlot);
+            Ar << Slot;
+            Record.SwordSlot = static_cast<EFFQuickSlot>(Slot);
         }
         return !Ar.IsError() && Generation > 0 && Ar.Tell() == PayloadBytes && Validate(Record, Version);
     }
