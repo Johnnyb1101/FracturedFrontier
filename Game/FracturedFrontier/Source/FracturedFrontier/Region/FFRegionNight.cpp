@@ -16,12 +16,6 @@
 namespace
 {
     constexpr double Cycle = 240.;
-
-    FString Remaining(float Seconds)
-    {
-        const int32 Time = FMath::CeilToInt(Seconds);
-        return FString::Printf(TEXT("%d:%02d"), Time / 60, Time % 60);
-    }
 }
 
 bool AFFRegionSession::IsNight() const
@@ -186,18 +180,10 @@ void AFFRegionSession::LearnSpecialty(FKey Key)
 
 void AFFRegionSession::DescribeProgress(FFFRegionView& View) const
 {
-    const auto& Items = State->GetInventory();
-    const uint16 Awards = Progress.Awards(Items, Camp->Home);
-    const int32 Points = Progress.AvailablePoints(Awards);
-    View.Experience = FString::Printf(TEXT("%.1f XP   (%.1f rested)     [ P ]   Specialties   %d"),
-        Progress.XPTenths(Awards) / 10., FFFRegionProgress::BaseXP(Progress.RestedAwards) / 10., Points);
-    View.Effects = IsNight() ? TEXT("Night") : TEXT("Day");
-    if (VigorSeconds > 0.f) { View.Effects += TEXT("    /    Hearth's Vigor ") + Remaining(VigorSeconds); }
-    if (TonicSeconds > 0.f) { View.Effects += TEXT("    /    Tonic ") + Remaining(TonicSeconds); }
-    View.Supplies = FString::Printf(TEXT("Moon herbs   %d      [ T ]   Stamina tonic   %d"),
-        Items.GetCount(EFFItem::Herb), Items.GetCount(EFFItem::Tonic));
     if (!bSpecialties) { return; }
 
+    const uint16 Awards = Progress.Awards(State->GetInventory(), Camp->Home);
+    const int32 Points = Progress.AvailablePoints(Awards);
     View.Title = FString::Printf(TEXT("SPECIALTIES   /   %d to spend"), Points);
     View.Actions = FString::Printf(TEXT("%s    Reserve      +10 stamina\n%s    Resolve       +15 health\n%s    Smithing     Temper a sword"),
         (Progress.Choices & FFFRegionProgress::Reserve) ? TEXT("Known") : TEXT("[  1  ]"),
