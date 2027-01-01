@@ -322,12 +322,9 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
     if (Mine->IsBoss() || P.Y > 2200.) { return; }
     if (Mine->IsFighting())
     {
-        View.Goal = FString::Printf(TEXT("Mine Warden    /    %d HP"), FMath::CeilToInt(Mine->EnemyHealth()));
-        View.Bearing = FString::Printf(TEXT("Health   %d       Stamina   %d"),
-            FMath::CeilToInt(Mine->Health()), FMath::FloorToInt(Mine->Stamina()));
-        View.Conditions = Mine->Cue();
-        View.Hint.Reset();
-        View.Title = Mine->IsNightFight() ? TEXT("WARDEN   /   Night") : TEXT("WARDEN   /   Day");
+        View.Hint = Mine->Cue();
+        View.Title = FString::Printf(TEXT("WARDEN   /   %s   /   %d HP"),
+            Mine->IsNightFight() ? TEXT("Night") : TEXT("Day"), FMath::CeilToInt(Mine->EnemyHealth()));
         View.Actions = TEXT("[ Left click ]    Strike\n[ Middle click ]  Heavy attack\n[ Right click ]  Block or parry\n[ RMB + Space ]  Roll");
         View.Detail = TEXT("Block just before the hit to parry. Strike while the Warden recovers.");
         View.Footer = TEXT("Leave the chamber to retreat");
@@ -335,8 +332,10 @@ void AFFRegionSession::DescribeMine(FFFRegionView& View) const
     }
     if (P.X > 3800.)
     {
-        View.Conditions = P.X > 6420. && FMath::Abs(P.Y) < 380. ? TEXT("Danger   /   Lethal rockfall past red line")
-            : Home.bFieldActive ? TEXT("Mine anchor active   /   Locker at post") : Home.bMineCleared ? TEXT("Mine gallery   /   Look for the teal post") : TEXT("Mine gallery   /   Gold ring marks challenge");
+        if (P.X > 6420. && FMath::Abs(P.Y) < 380.)
+        {
+            View.Hint = TEXT("Danger   /   Lethal rockfall past red line");
+        }
         if (!bSpecialties && !Mine->IsBusy() && CanChallenge() && View.Hint.IsEmpty()) { View.Hint = TEXT("[ F ]   Challenge the Warden"); }
     }
     if (!OpenAnchor.IsValid()) { return; }

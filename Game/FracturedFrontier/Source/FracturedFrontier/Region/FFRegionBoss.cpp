@@ -148,10 +148,7 @@ void AFFRegionSession::DescribeBoss(FFFRegionView& View) const
 {
     if (bBellPending)
     {
-        View.Goal = TEXT("Bell Seal   /   Save pending");
-        View.Bearing = TEXT("[ F ]   Retry     /     [ J ]   Save copy");
-        View.Conditions = TEXT("L or O   /   Reload and discard victory");
-        View.Hint = TEXT("Choose a save to finish the fight");
+        View.Hint = TEXT("Bell Seal   /   Save pending\n[ F ]   Retry     /     [ J ]   Save copy\nL or O   /   Reload and discard victory");
         return;
     }
     if (Mine->IsBoss())
@@ -159,31 +156,24 @@ void AFFRegionSession::DescribeBoss(FFFRegionView& View) const
         View.BossName = FString::Printf(TEXT("THE BELLBREAKER     /     %s     /     %d HP"),
             Mine->IsSecondPhase() ? TEXT("II") : TEXT("I"), FMath::CeilToInt(Mine->EnemyHealth()));
         View.BossFraction = Mine->EnemyHealth() / 200.f;
-        View.Goal = TEXT("Bell Court");
-        View.Bearing = FString::Printf(TEXT("Health   %d       Stamina   %d"),
-            FMath::CeilToInt(Mine->Health()), FMath::FloorToInt(Mine->Stamina()));
-        View.Conditions = Mine->Cue();
-        View.Hint.Reset();
+        View.Hint = Mine->Cue();
         if (Mine->HazardParity() != INDEX_NONE)
         {
             View.Hint = FString::Printf(TEXT("Leave the cracks     /     %.1f s"),
                 FFBellCourt::FShock::Warning * (1.f - Mine->HazardProgress()));
         }
-        else if (View.Conditions.IsEmpty())
+        else if (View.Hint.IsEmpty())
         {
-            View.Conditions = TEXT("Cross the outer line to retreat");
+            View.Hint = TEXT("Cross the outer line to retreat");
         }
         return;
     }
     const FVector P = Player->GetActorLocation();
     if (P.X > 1850. && P.Y > 1100.)
     {
-        View.Conditions = Progress.bBellSeal ? TEXT("Bell Seal recovered    /    [ P ]")
-            : TEXT("Find the gold circle at the entrance");
         if (AtBell() && !bSpecialties && !Mine->IsRolling() && View.Hint.IsEmpty())
         {
 #if UE_BUILD_DEVELOPMENT
-            View.Conditions = Progress.bBellSeal ? TEXT("Bellbreaker defeated") : TEXT("Practice leaves your save unchanged");
             View.Hint = Progress.bBellSeal
                 ? TEXT("[ M ] then [ 2 ]   Practice the Bellbreaker")
                 : TEXT("[ F ]   Story fight      /      [ M ] then [ 2 ]   Practice");
@@ -191,9 +181,5 @@ void AFFRegionSession::DescribeBoss(FFFRegionView& View) const
             if (!Progress.bBellSeal) { View.Hint = TEXT("[ F ]   Challenge the Bellbreaker"); }
 #endif
         }
-    }
-    else if (P.X > 1100. && P.X < 3800. && !Progress.bBellSeal)
-    {
-        View.Conditions = TEXT("Bell Court   /   Turn at the small bell");
     }
 }

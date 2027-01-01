@@ -4,6 +4,7 @@
 #include "FFRegionHUD.generated.h"
 
 class UCanvasPanel;
+class UCanvasPanelSlot;
 class UBorder;
 class UProgressBar;
 class USizeBox;
@@ -13,7 +14,7 @@ class SFFRegionMinimap;
 
 struct FFFRegionView
 {
-    FString Goal, Bearing, Conditions, Hint, Feedback;
+    FString Hint, Feedback;
     FString Experience, Effects, Supplies;
     FString Title, Actions, Detail, Footer;
     FString BossName;
@@ -27,7 +28,7 @@ class UFFRegionHUD : public UUserWidget
     GENERATED_BODY()
 
 public:
-    void Display(const FFFRegionView& View, const struct FFFInventory& Items, const struct FFFHomestead& Home);
+    void Display(const FFFRegionView& View);
 
     void Scene(const FString& Heading, const FString& Subtitle, bool bCanSkip);
 
@@ -39,19 +40,17 @@ protected:
     virtual void NativeOnInitialized() override;
 
 private:
-    void BuildVitals(UVerticalBox& Rows);
+    void BuildVitals(UCanvasPanel& Root, UBorder& Backing, const UCanvasPanelSlot& OldAnchor);
     bool BuildNavigation(UCanvasPanel& Root);
-    void UpdateCornerWidths();
-    void UpdateCornerReadouts(const FFFRegionView& View, const struct FFFHomestead& Home);
+    void BuildContext(UCanvasPanel& Root);
+    void UpdateWidths();
+    void UpdateCornerReadouts(const FFFRegionView& View);
 
     UPROPERTY(Transient)
-    TObjectPtr<USizeBox> TrailCard;
+    TObjectPtr<USizeBox> VitalsCard;
 
     UPROPERTY(Transient)
-    TObjectPtr<UTextBlock> TrailTitle;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UVerticalBox> VitalRows;
+    TObjectPtr<USizeBox> ContextCard;
 
     UPROPERTY(Transient)
     TObjectPtr<UProgressBar> HealthMeter;
@@ -74,11 +73,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<USizeBox> MapSize;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UTextBlock> ClockText;
-
     TSharedPtr<SFFRegionMinimap> Minimap;
-    float TrailMaxWidth = 0.f;
     float NavigationMaxWidth = 0.f;
 
 #if UE_BUILD_DEVELOPMENT
@@ -122,40 +117,10 @@ private:
     TObjectPtr<UTextBlock> Supplies;
 
     UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> Objective;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> Direction;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> Weather;
-
-    UPROPERTY(meta=(BindWidget))
     TObjectPtr<UTextBlock> Interaction;
 
     UPROPERTY(meta=(BindWidget))
     TObjectPtr<UTextBlock> Notice;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> PackCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> StashCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> ChestCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> WoodPackCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> WoodStashCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> WoodChestCount;
-
-    UPROPERTY(meta=(BindWidget))
-    TObjectPtr<UTextBlock> Equipment;
 
     UPROPERTY(meta=(BindWidget))
     TObjectPtr<UTextBlock> ForgeTitle;

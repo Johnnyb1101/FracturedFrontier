@@ -208,7 +208,7 @@ void AFFRegionSession::RefreshPractice()
     View.Supplies = TEXT("Journey paused     /     No saves or rewards");
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     Sword->SetVisibility(false);
-    HUD->Display(View, Mine->GetCombatInventory(), Camp->Home);
+    HUD->Display(View);
 }
 
 #endif
