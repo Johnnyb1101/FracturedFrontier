@@ -397,7 +397,7 @@ void AFFRegionSession::HandleKey(FKey Key)
         else
         {
             bSwordDrawn = !bSwordDrawn;
-            Notify(bSwordDrawn ? TEXT("Sword drawn") : TEXT("Sword sheathed"));
+            Notify(bSwordDrawn ? TEXT("Sword drawn   /   [ R ] Sheathe") : TEXT("Sword sheathed   /   [ R ] Draw"));
         }
     }
     else if (Key == EKeys::V || Key == EKeys::R)
@@ -595,123 +595,6 @@ void AFFRegionSession::Notify(const FString& Text)
     RefreshTime = 0.f;
 }
 
-void AFFRegionSession::DescribeRoute(FFFRegionView& View) const
-{
-    const FFFInventory& Items = State->GetInventory();
-    const FFFHomestead& Home = Camp->Home;
-    const FVector P = Player->GetActorLocation();
-    FVector Destination(0, 1000, 0);
-    double Closest = TNumericLimits<double>::Max();
-    for (const AFFWorkshopSite* Site : Sites)
-    {
-        if (IsValid(Site) && Site != Forge && Site->SiteId != MoonHerbId && !Items.IsClaimed(Site->SiteId))
-        {
-            const double Distance = FVector::DistSquared2D(P, Site->GetActorLocation());
-            if (Distance < Closest)
-            {
-                Closest = Distance;
-                Destination = Site->GetActorLocation();
-                View.Goal = Items.GetYieldItem(Site->SiteId) == EFFItem::Timber
-                    ? TEXT("Gather timber") : TEXT("Gather iron ore");
-            }
-        }
-    }
-    if (View.Goal.IsEmpty())
-    {
-        if (Items.GetCount(EFFItem::Ore, true) || Items.GetCount(EFFItem::Timber, true))
-        {
-            View.Goal = TEXT("Collect supplies at the forge");
-            Destination = Forge->GetActorLocation();
-        }
-        else if (Home.GetStored(EFFItem::Ore) || Home.GetStored(EFFItem::Timber))
-        {
-            View.Goal = TEXT("Collect supplies at home");
-            Destination = Home.GetLocation(EFFPiece::Chest);
-        }
-        else if (!Home.Has(EFFPiece::Foundation))
-        {
-            View.Goal = TEXT("H   /   Build in the gold meadow");
-        }
-        else
-        {
-            Destination = Home.GetLocation(EFFPiece::Foundation);
-            int32 Count = 0;
-            for (int32 Id = 0; Id < FFFHomestead::PieceCount; ++Id)
-            {
-                Count += Home.Has(static_cast<EFFPiece>(Id)) ? 1 : 0;
-            }
-            if (Count < FFFHomestead::PieceCount)
-            {
-                View.Goal = FString::Printf(TEXT("H   /   Finish your home    %d / 5"), Count);
-            }
-            else if (!Items.GetQuality())
-            {
-                View.Goal = TEXT("Forge an iron sword");
-                Destination = Forge->GetActorLocation();
-            }
-            else
-            {
-                View.Goal = Items.IsEquipped() ? TEXT("Home established") : TEXT("G   /   Equip your sword");
-                Destination = Home.GetLocation(EFFPiece::Anchor);
-            }
-        }
-    }
-    if (!Home.Caches.IsEmpty())
-    {
-        const auto& Cache = Home.Caches.Last();
-        const bool bCourt = Cache.Location.Y > 2200.;
-        const bool bRoute = !bCourt && P.X < 1600. && Home.Has(EFFPiece::Anchor) && Cache.bHadFieldAnchor;
-        Destination = bRoute ? Home.GetLocation(EFFPiece::Anchor) : Cache.Location;
-        View.Goal = bCourt ? TEXT("Recover supplies at Bell Court")
-            : bRoute ? TEXT("Use home anchor for recovery") : TEXT("Recover your supplies");
-        if (bCourt && P.Y < 2100.)
-        {
-            Destination = P.X < 3000. ? FVector(3250, 0, 0) : FVector(3200, 1470, 0);
-        }
-    }
-    else if (P.Y > 1100. && P.X > 1850.)
-    {
-        View.Goal = Progress.bBellSeal ? TEXT("Bell Court   /   Cleared") : TEXT("Challenge the Bellbreaker");
-        Destination = Progress.bBellSeal ? FVector(3200, 1450, 0) : FVector(3200, 3000, 0);
-    }
-    else if (!Progress.bBellSeal && P.X > 2950. && P.X < 3750. && P.Y > -300.)
-    {
-        Destination = FVector(3200, 1420, 0);
-        View.Goal = TEXT("Follow the bells to the court");
-    }
-    else if (P.X > 3750. || (Home.Has(EFFPiece::Anchor) && Items.IsEquipped() && !Home.bFieldActive))
-    {
-        if (!Home.bMineCleared)
-        {
-            View.Goal = TEXT("Optional   /   Face the Warden");
-            Destination = FVector(5060, 0, 0);
-        }
-        else
-        {
-            View.Goal = Home.bFieldActive ? TEXT("Mine outpost") : TEXT("Claim the mine");
-            Destination = FVector(6260, -580, 0);
-        }
-    }
-    const FVector Delta = Destination - P;
-    const double Angle = FRotator::NormalizeAxis(Delta.Rotation().Yaw - PC->GetControlRotation().Yaw);
-    const TCHAR* Heading = FMath::Abs(Angle) < 18. ? TEXT("Ahead") : FMath::Abs(Angle) > 140.
-        ? TEXT("Behind") : Angle < 0. ? TEXT("Left") : TEXT("Right");
-    View.Bearing = Delta.Size2D() < 290. ? TEXT("Nearby")
-        : FString::Printf(TEXT("%s %dm"), Heading, FMath::RoundToInt32(Delta.Size2D() / 100.));
-    if (P.X > 1100. && !Items.IsClaimed(MoonHerbId))
-    {
-        View.Conditions = IsNight() ? TEXT("Moon herbs bloom by the covered path") : TEXT("Moon herbs bloom at night");
-    }
-    else if (P.Y < 0 && P.X < 1000. && !Progress.bReadText)
-    {
-        View.Conditions = TEXT("Look for an inscription near the forge");
-    }
-    else
-    {
-        View.Conditions = P.X > 1100. ? TEXT("Follow the trail to the mine") : TEXT("Home sites   /   Inside the gold outline");
-    }
-}
-
 void AFFRegionSession::DescribeMenu(FFFRegionView& View)
 {
     const auto& Items = State->GetInventory();
@@ -805,7 +688,6 @@ void AFFRegionSession::Refresh()
     }
 #endif
     FFFRegionView View;
-    DescribeRoute(View);
     DescribeProgress(View);
     DescribeMenu(View);
     DescribeMine(View);
@@ -813,20 +695,12 @@ void AFFRegionSession::Refresh()
 #if UE_BUILD_DEVELOPMENT
     if (!Mine->IsBusy() && !bBellPending) { View.Effects += TEXT("    [ M ]   Practice"); }
 #endif
-    if (View.Title.IsEmpty() && !Mine->IsFighting())
-    {
-        View.Bearing += FString::Printf(TEXT("   ·   RMB+Space Roll   ·   Stamina %d"), FMath::FloorToInt(Mine->Stamina()));
-    }
     if (FeedbackTime > 0.f) { View.Feedback = Feedback; }
     const bool bEquipped = State->GetInventory().IsEquipped();
     if (!bEquipped) { bSwordDrawn = false; }
     Mine->RefreshExplorationSword(bSwordDrawn);
     Sword->SetVisibility(bEquipped && !bSwordDrawn && !Mine->IsBusy());
-    if (bEquipped && View.Title.IsEmpty() && !Mine->IsFighting())
-    {
-        View.Bearing += bSwordDrawn ? TEXT("   /   R Sheathe") : TEXT("   /   R Draw");
-    }
-    HUD->Display(View, State->GetInventory(), Camp->Home);
+    HUD->Display(View);
 }
 
 bool AFFRegionSession::IsSafePosition(const FVector& Position, bool bRestoring) const

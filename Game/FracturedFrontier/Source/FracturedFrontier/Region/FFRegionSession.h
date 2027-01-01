@@ -164,7 +164,6 @@ private:
     void DescribeProgress(FFFRegionView& View) const;
     void CloseMenu();
     void HandleKey(FKey Key);
-    void DescribeRoute(FFFRegionView& View) const;
     void DescribeMenu(FFFRegionView& View);
     void QueueKey(FKey Key);
     void Transfer(bool bDeposit);
