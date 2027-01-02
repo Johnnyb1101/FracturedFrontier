@@ -13,8 +13,11 @@ namespace
     struct FScopedRegionSave
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Equipment_") + Suffix;
-        const FString Recovery = TEXT("FF_Region_Equipment_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Pack_") + Suffix;
+        const FString Recovery = TEXT("FF_Region_Pack_Recovery_") + Suffix;
+        const FString Equipment = TEXT("FF_Region_Equipment_") + Suffix;
+        const FString EquipmentA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Equipment + TEXT("_A.sav"));
+        const FString EquipmentB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Equipment + TEXT("_B.sav"));
         const FString Boss = TEXT("FF_Region_Boss_") + Suffix;
         const FString BossA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Boss + TEXT("_A.sav"));
         const FString BossB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Boss + TEXT("_B.sav"));
@@ -37,6 +40,7 @@ namespace
         {
             FFRegionSave::RemoveTemporary(Slot);
             FFRegionSave::RemoveTemporary(Recovery);
+            FFRegionSave::RemoveTemporary(Equipment);
             FFRegionSave::RemoveTemporary(Boss);
             FFRegionSave::RemoveTemporary(Night);
             FFRegionSave::RemoveTemporary(Mine);
@@ -202,7 +206,7 @@ namespace
         return Bytes;
     }
 
-    constexpr int32 EquipmentBytes = 1168;
+    constexpr int32 PackBytes = 1168;
     constexpr int32 SwordSlotOffset = 1163;
     constexpr int32 IncompatibleFields[] = { 4, 8, 12, 84, 104, 140, 145, 353, 354, 355, 371, 383, 384,
         1132, 1133, 1137, 1141, 1145, 1149, 1156, 1158, 1159, 1160 };
@@ -221,6 +225,20 @@ namespace
         const uint32 Checksum = FCrc::MemCrc32(Bytes.GetData(), Payload);
         FMemory::Memcpy(Bytes.GetData() + Payload, &Checksum, sizeof(Checksum));
         return Bytes;
+    }
+
+    TArray<uint8> AsEquipmentVersion(TArray<uint8> Bytes)
+    {
+        Bytes[4] = 6; // Schema version. SetRegionField also updates the CRC.
+        return SetRegionField(MoveTemp(Bytes), 8, 6); // Layout version.
+    }
+
+    // V6 appended a single quick-slot byte to the frozen v5 payload.
+    TArray<uint8> EquipmentRegionBytes(const FFRegionSave::FRecord& Record, bool bEquipped)
+    {
+        TArray<uint8> Bytes = BossRegionBytes(Record, bEquipped);
+        Bytes.Insert(static_cast<uint8>(3), SwordSlotOffset);
+        return AsEquipmentVersion(MoveTemp(Bytes));
     }
 
     TArray<uint8> MutateRegionField(const TArray<uint8>& Bytes, int32 Offset)
@@ -289,7 +307,7 @@ bool FFFRegionInterruptedTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == EquipmentBytes))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == PackBytes))
     {
         return false;
     }
@@ -330,7 +348,7 @@ bool FFFRegionProtectionTest::RunTest(const FString& Parameters)
             && FFileHelper::LoadFileToArray(First, *Fixture.A))
         || !TestTrue(TEXT("Write second"), Record.Inventory.TryGather(0, 0).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success
-            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == EquipmentBytes))
+            && FFileHelper::LoadFileToArray(Second, *Fixture.B) && Second.Num() == PackBytes))
     {
         return false;
     }
@@ -392,8 +410,9 @@ bool FFFRegionMigrationTest::RunTest(const FString& Parameters)
         return false;
     }
     FRecord Out;
-    TestTrue(TEXT("Equipment slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
+    TestTrue(TEXT("Pack slot starts empty"), Load(Fixture.Slot, Out) == EResult::Missing);
     TestTrue(TEXT("Import identity, pose, split ore and empty home"), Load(Fixture.Legacy, Out) == EResult::Success
+        && Out.Inventory.GetPackCapacity() == 30
         && Out.WorldId == Original.WorldId && Out.PlayerId == Original.PlayerId
         && Out.Position == Original.Position && Out.Yaw == Original.Yaw
         && Out.Inventory.IsClaimed(0) && Out.Inventory.GetRevision() == 3
@@ -432,6 +451,7 @@ bool FFFRegionHomeImportTest::RunTest(const FString& Parameters)
     }
     FRecord Out;
     TestTrue(TEXT("Preserve v2 home, identity and warmth"), Load(Fixture.Home, Out) == EResult::Success
+        && Out.Inventory.GetPackCapacity() == 30
         && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
         && Out.Inventory.GetCount(EFFItem::Timber) == 1 && Out.Home.Has(EFFPiece::Foundation)
         && Out.VigorSeconds == 42.f && Out.Health == 100.f && !Out.Home.bMineCleared && !Out.Home.bFieldActive);
@@ -463,6 +483,7 @@ bool FFFRegionMineImportTest::RunTest(const FString& Parameters)
     }
     FRecord Out;
     TestTrue(TEXT("Preserve mine, time remaining, health, claim and cache"), Load(Fixture.Mine, Out) == EResult::Success
+        && Out.Inventory.GetPackCapacity() == 30
         && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
         && Out.Health == 56.f && Out.VigorSeconds == 90.f && Out.Home.ClockSeconds == 60.
         && Out.Home.bMineCleared && Out.Home.bFieldActive && Out.Home.MineStored[3] == 1
@@ -501,15 +522,16 @@ bool FFFRegionNightImportTest::RunTest(const FString& Parameters)
     }
     FRecord Out;
     TestTrue(TEXT("Import the newest Night journey without granting a seal"), Load(Fixture.Night, Out) == EResult::Success
+        && Out.Inventory.GetPackCapacity() == 30
         && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
         && Out.Inventory.GetCount(EFFItem::Ore) == 2 && Out.Inventory.GetCount(EFFItem::Herb) == 2
         && Out.Home.ClockSeconds == 182.5 && Out.VigorSeconds == 450.f && Out.Progress.bReadText
         && Out.Progress.RestedAwards == 0x20 && !Out.Progress.bBellSeal && Out.Progress.SeenScenes == 0);
-    TestTrue(TEXT("Write only the Equipment copy"), Save(Fixture.Night, Out) == EResult::Protected
+    TestTrue(TEXT("Write only the Pack copy"), Save(Fixture.Night, Out) == EResult::Protected
         && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
         && Out.Progress.XPTenths(Out.Progress.Awards(Out.Inventory, Out.Home)) == 210
         && RegionBytesEqual(Fixture.NightA, First) && RegionBytesEqual(Fixture.NightB, Second));
-    for (const FString& Legacy : { Fixture.Boss, Fixture.Night, Fixture.Mine, Fixture.Home, Fixture.Legacy })
+    for (const FString& Legacy : { Fixture.Equipment, Fixture.Boss, Fixture.Night, Fixture.Mine, Fixture.Home, Fixture.Legacy })
     {
         const FString Copy = Legacy.LeftChop(Fixture.Suffix.Len()) + TEXT("Recovery_") + Fixture.Suffix;
         TestTrue(TEXT("Legacy recovery slots are read-only too"), Save(Copy, Out) == EResult::Protected
@@ -556,10 +578,11 @@ bool FFFRegionBossImportTest::RunTest(const FString& Parameters)
 
     FRecord Out;
     TestTrue(TEXT("Import equipped sword into main-hand slot 1"), Load(Fixture.Boss, Out) == EResult::Success
+        && Out.Inventory.GetPackCapacity() == 30
         && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main1
         && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
         && Out.Progress.bBellSeal && Out.Progress.SeenScenes == 7);
-    TestTrue(TEXT("Upgrade the equipped sword into a separate v6 copy"), Save(Fixture.Boss, Out) == EResult::Protected
+    TestTrue(TEXT("Upgrade the equipped sword into a separate v7 copy"), Save(Fixture.Boss, Out) == EResult::Protected
         && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
         && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main1
         && RegionBytesEqual(Fixture.BossA, Equipped) && !IFileManager::Get().FileExists(*Fixture.BossB));
@@ -572,6 +595,131 @@ bool FFFRegionBossImportTest::RunTest(const FString& Parameters)
         && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
         && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1 && Out.SwordSlot == EFFQuickSlot::None
         && RegionBytesEqual(Fixture.BossA, Equipped) && RegionBytesEqual(Fixture.BossB, Packed));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionEquipmentImportTest, "FracturedFrontier.Region.Save.EquipmentImport",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionEquipmentImportTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    const FRecord Record = NewValleyRecord();
+    const TArray<uint8> Equipped = EquipmentRegionBytes(Record, true);
+    const TArray<uint8> Packed = EquipmentRegionBytes(Record, false);
+    if (!TestTrue(TEXT("Install frozen v6 equipped snapshot"), Equipped.Num() == 1168 && Packed.Num() == 1168
+        && IFileManager::Get().MakeDirectory(*FPaths::GetPath(Fixture.EquipmentA), true)
+        && FFileHelper::SaveArrayToFile(Equipped, *Fixture.EquipmentA)))
+    {
+        return false;
+    }
+
+    FRecord Out;
+    TestTrue(TEXT("Import active main-hand slot 3 with Journey capacity"), Load(Fixture.Equipment, Out) == EResult::Success
+        && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3 && Out.Inventory.GetPackCapacity() == 30
+        && Out.WorldId == Record.WorldId && Out.PlayerId == Record.PlayerId && Out.Position == Record.Position
+        && Out.Progress.bBellSeal && Out.Progress.SeenScenes == 7);
+    TestTrue(TEXT("Write the active binding to a separate v7 slot"), Save(Fixture.Equipment, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3
+        && RegionBytesEqual(Fixture.EquipmentA, Equipped) && !IFileManager::Get().FileExists(*Fixture.EquipmentB));
+
+    TestTrue(TEXT("Import the newer packed sword with main-hand slot 3 still assigned"),
+        FFileHelper::SaveArrayToFile(Packed, *Fixture.EquipmentB) && Load(Fixture.Equipment, Out) == EResult::Success
+        && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1
+        && Out.SwordSlot == EFFQuickSlot::Main3 && Out.Inventory.GetPackCapacity() == 30);
+    TestTrue(TEXT("Write the inactive binding to v7 and preserve both v6 originals"),
+        Save(Fixture.Equipment, Out) == EResult::Protected
+        && Save(Fixture.Slot, Out) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
+        && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1 && Out.SwordSlot == EFFQuickSlot::Main3
+        && RegionBytesEqual(Fixture.EquipmentA, Equipped) && RegionBytesEqual(Fixture.EquipmentB, Packed));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFFRegionPackCapacityTest, "FracturedFrontier.Region.Save.PackCapacity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FFFRegionPackCapacityTest::RunTest(const FString& Parameters)
+{
+    using namespace FFRegionSave;
+    const FScopedRegionSave Fixture;
+    FRecord Record = NewValleyRecord();
+    FFFInventory& Items = Record.Inventory;
+    Items.EnableJourneyPack();
+    for (const int32 Node : { 0, 1, 2, 5 })
+    {
+        if (!TestTrue(TEXT("Gather authored resources"), Items.TryGather(Node, Items.GetRevision()).IsEmpty()))
+        {
+            return false;
+        }
+    }
+    Record.SwordSlot = EFFQuickSlot::Main3;
+    Record.Home.bMineCleared = true;
+    TArray<uint8> FiveStacks;
+    if (!TestTrue(TEXT("Save four stacks before claiming the ember from the locker"),
+            Items.TryCraft(EFFRecipe::Forge, false, Items.GetRevision()).IsEmpty()
+            && Record.Home.TryClaimMine(Items, Items.GetRevision()).IsEmpty()
+            && Items.GetSlots() == 4 && Save(Fixture.Slot, Record) == EResult::Success)
+        || !TestTrue(TEXT("Save a fifth stack in the Journey pack"),
+            Record.Home.TryMineStore(Items, EFFItem::Ember, false, Items.GetRevision()).IsEmpty()
+            && Items.GetSlots() == 5 && Save(Fixture.Slot, Record) == EResult::Success
+            && FFileHelper::LoadFileToArray(FiveStacks, *Fixture.B) && FiveStacks.Num() == PackBytes
+            && FiveStacks[4] == 7 && FiveStacks[8] == 7))
+    {
+        return false;
+    }
+    FRecord Out;
+    TestTrue(TEXT("Reload all five stacks and retain the 30-slot capacity"),
+        Load(Fixture.Slot, Out) == EResult::Success && Out.Inventory.GetPackCapacity() == 30
+        && Out.Inventory.GetSlots() == 5 && Out.Inventory == Items && Out.SwordSlot == EFFQuickSlot::Main3
+        && Out.Home.bFieldActive && Out.Home.MineStored[static_cast<int32>(EFFItem::Ember)] == 0);
+
+    TestEqual(TEXT("The default Workshop pack stays at four slots"), FFFInventory().GetPackCapacity(), 4);
+    TestEqual(TEXT("The stash still has three slots"), FFFInventory::StashSlots, 3);
+    TestEqual(TEXT("Journey carry weight stays capped at sixteen"), FFFInventory::MaxWeight, 16);
+    TestEqual(TEXT("The five stacks weigh fourteen"), Out.Inventory.GetWeight(), 14);
+
+    // Probe the inventory in isolation. The extra Workshop herb node is never part of a Journey save.
+    FFFInventory AtLimit = Out.Inventory;
+    TestTrue(TEXT("The remaining timber fits exactly at the weight limit"),
+        AtLimit.TryGather(3, AtLimit.GetRevision()).IsEmpty() && AtLimit.GetWeight() == 16);
+    const FFFInventory BeforePickup = AtLimit;
+    TestTrue(TEXT("Unused slots cannot bypass weight or consume rejected loot"),
+        !AtLimit.TryGather(4, AtLimit.GetRevision()).IsEmpty() && AtLimit == BeforePickup
+        && AtLimit.GetPackCapacity() == 30 && !AtLimit.IsClaimed(4));
+    TestTrue(TEXT("Three different stacks fit in the Journey stash"),
+        AtLimit.TryTransfer(EFFItem::Ore, 1, true, AtLimit.GetRevision()).IsEmpty()
+        && AtLimit.TryTransfer(EFFItem::Timber, 1, true, AtLimit.GetRevision()).IsEmpty()
+        && AtLimit.TryTransfer(EFFItem::Herb, 1, true, AtLimit.GetRevision()).IsEmpty());
+    const FFFInventory BeforeDeposit = AtLimit;
+    TestTrue(TEXT("The larger pack does not expand the stash"),
+        !AtLimit.TryTransfer(EFFItem::Ember, 1, true, AtLimit.GetRevision()).IsEmpty() && AtLimit == BeforeDeposit);
+
+
+    if (!TestTrue(TEXT("A death caches materials and leaves the packed sword"),
+        Out.Home.TryDeath(Out.Inventory, Out.Home.Life, FVector(7000., 0., 0.)).IsEmpty()
+        && Out.Home.Caches.Num() == 1 && Out.Inventory.GetSlots() == 1
+        && Out.Inventory.GetCount(EFFItem::Sword) == 1))
+    {
+        return false;
+    }
+    const FGuid CacheId = Out.Home.Caches[0].Id;
+    TestTrue(TEXT("Recovery returns all five stacks without leaving an ember behind"),
+        Out.Home.TryRecover(Out.Inventory, CacheId, Out.Inventory.GetRevision()).IsEmpty()
+        && Out.Home.Caches.IsEmpty() && Out.Inventory.GetSlots() == 5 && Out.Inventory.GetWeight() == 14
+        && Out.Inventory.GetCount(EFFItem::Ember) == 1 && Out.Home.IsValid(Out.Inventory));
+
+    // The payloads match between versions. The newer copy has valid data and CRC, but exceeds the v6 pack limit.
+    const TArray<uint8> Equipped = EquipmentRegionBytes(Record, true);
+    const TArray<uint8> Overflow = AsEquipmentVersion(MoveTemp(FiveStacks));
+    TestTrue(TEXT("Protect the v6 pair and restore its older, valid copy"),
+        FFileHelper::SaveArrayToFile(Equipped, *Fixture.EquipmentA)
+        && FFileHelper::SaveArrayToFile(Overflow, *Fixture.EquipmentB)
+        && Load(Fixture.Equipment, Out) == EResult::Protected && Out.Inventory.IsEquipped()
+        && Out.Inventory.GetPackCapacity() == 30 && Out.SwordSlot == EFFQuickSlot::Main3
+        && Save(Fixture.Equipment, Record) == EResult::Protected
+        && RegionBytesEqual(Fixture.EquipmentA, Equipped) && RegionBytesEqual(Fixture.EquipmentB, Overflow));
     return true;
 }
 
@@ -602,13 +750,13 @@ bool FFFRegionEquipmentSaveTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("Round trip an inactive binding at main-hand slot 3"),
             Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
             && Out.Inventory == Items && !Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3
-            && FFileHelper::LoadFileToArray(Packed, *Fixture.A) && Packed.Num() == EquipmentBytes
+            && FFileHelper::LoadFileToArray(Packed, *Fixture.A) && Packed.Num() == PackBytes
             && Packed[SwordSlotOffset] == 3)
         || !TestTrue(TEXT("Round trip an active binding at main-hand slot 3"),
             Items.TryEquip(Items.GetRevision()).IsEmpty()
             && Save(Fixture.Slot, Record) == EResult::Success && Load(Fixture.Slot, Out) == EResult::Success
             && Out.Inventory == Items && Out.Inventory.IsEquipped() && Out.SwordSlot == EFFQuickSlot::Main3
-            && FFileHelper::LoadFileToArray(Equipped, *Fixture.B) && Equipped.Num() == EquipmentBytes
+            && FFileHelper::LoadFileToArray(Equipped, *Fixture.B) && Equipped.Num() == PackBytes
             && Equipped[SwordSlotOffset] == 3))
     {
         return false;
@@ -618,7 +766,7 @@ bool FFFRegionEquipmentSaveTest::RunTest(const FString& Parameters)
     for (const uint8 Binding : InvalidBindings)
     {
         const TArray<uint8> Changed = SetRegionField(Equipped, SwordSlotOffset, Binding);
-        TestTrue(FString::Printf(TEXT("Protect invalid v6 binding %u"), static_cast<uint32>(Binding)),
+        TestTrue(FString::Printf(TEXT("Protect invalid v7 binding %u"), static_cast<uint32>(Binding)),
             FFileHelper::SaveArrayToFile(Changed, *Fixture.B) && Load(Fixture.Slot, Out) == EResult::Protected
             && !Out.Inventory.IsEquipped() && Out.Inventory.GetCount(EFFItem::Sword) == 1
             && Out.SwordSlot == EFFQuickSlot::Main3 && Save(Fixture.Slot, Record) == EResult::Protected

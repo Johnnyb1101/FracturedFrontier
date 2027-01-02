@@ -37,7 +37,7 @@ bool FFFBossPlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Pack_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         FRecord Checkpoint;
         TWeakObjectPtr<AFFRegionSession> OldSession;
         int32 Ore = 0;

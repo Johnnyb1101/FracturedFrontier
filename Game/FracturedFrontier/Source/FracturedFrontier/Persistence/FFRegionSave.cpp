@@ -14,7 +14,7 @@ namespace FFRegionSave
     namespace
     {
         constexpr uint32 RegionMagic = 0x47524646; // FFRG
-        constexpr uint32 SchemaVersion = 6;
+        constexpr uint32 SchemaVersion = 7;
         constexpr uint32 NightNodes = 0x3454474E; // NGT4, unchanged since Night
         constexpr uint32 MineNodes = 0x334E494D; // MIN3, home nodes plus Warden reward 6
         constexpr uint32 ValleyIronId = 0x314E5249; // IRN1, mapped to inventory node 0 in layout 1
@@ -31,7 +31,7 @@ namespace FFRegionSave
         constexpr int32 NightBytes = MineBytes + 8 + 16 + 4 + 4 + 2 + 1 + 1;
         static_assert(NightBytes == 1165);
         constexpr int32 BossBytes = NightBytes + 2; // Bell Seal and completed scenes.
-        constexpr int32 SnapshotBytes = BossBytes + 1; // Iron sword quick slot.
+        constexpr int32 SnapshotBytes = BossBytes + 1; // v6 and v7 share the same bytes but different stack limits.
         static_assert(SnapshotBytes == 1168);
         static_assert(FFFHomestead::PieceCount == 5);
 
@@ -42,6 +42,7 @@ namespace FFRegionSave
             if (Slot.StartsWith(TEXT("FF_Region_Mine"), ESearchCase::CaseSensitive)) { return 3; }
             if (Slot.StartsWith(TEXT("FF_Region_Night"), ESearchCase::CaseSensitive)) { return 4; }
             if (Slot.StartsWith(TEXT("FF_Region_Boss"), ESearchCase::CaseSensitive)) { return 5; }
+            if (Slot.StartsWith(TEXT("FF_Region_Equipment"), ESearchCase::CaseSensitive)) { return 6; }
             return SchemaVersion;
         }
 
@@ -58,7 +59,8 @@ namespace FFRegionSave
                 FString(TEXT("FF_Region_Mine")), FString(TEXT("FF_Region_Mine_Recovery")),
                 FString(TEXT("FF_Region_Night")), FString(TEXT("FF_Region_Night_Recovery")),
                 FString(TEXT("FF_Region_Boss")), FString(TEXT("FF_Region_Boss_Recovery")),
-                FString(TEXT("FF_Region_Equipment")), FString(TEXT("FF_Region_Equipment_Recovery")) })
+                FString(TEXT("FF_Region_Equipment")), FString(TEXT("FF_Region_Equipment_Recovery")),
+                FString(TEXT("FF_Region_Pack")), FString(TEXT("FF_Region_Pack_Recovery")) })
             {
                 if (!bTemporaryOnly && Slot.Equals(Root, ESearchCase::CaseSensitive))
                 {
@@ -303,6 +305,8 @@ struct FFFRegionSnapshot
         Ar << Generation << Record.Position.X << Record.Position.Y << Record.Position.Z << Record.Yaw;
         if (Ar.IsLoading())
         {
+            // Only v7+ can contain a fifth stack on disk. Validate older saves with their original limit.
+            if (Version >= 7) { Record.Inventory.EnableJourneyPack(); }
             Record.Home.bValley = true;
             Record.Home.Owner = Record.PlayerId;
             Record.Home.Position = Record.Position;
@@ -322,7 +326,7 @@ struct FFFRegionSnapshot
         {
             return false;
         }
-        // Legacy saves and callers had only the equipped flag. Never infer a missing binding on a v6 read.
+        // Legacy saves and callers had only the equipped flag. Never infer a missing binding on a v6 or later read.
         if ((Version < 6 || Ar.IsSaving()) && Record.Inventory.IsEquipped() && Record.SwordSlot == EFFQuickSlot::None)
         {
             Record.SwordSlot = EFFQuickSlot::Main1;
@@ -415,6 +419,8 @@ namespace FFRegionSave
         if (Pair.Current != INDEX_NONE)
         {
             Out = Pair.Copies[Pair.Current].Record;
+            // Grant the Journey capacity only after the source generation passed validation.
+            Out.Inventory.EnableJourneyPack();
         }
         return Result;
     }

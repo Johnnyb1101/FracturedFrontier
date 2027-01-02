@@ -36,8 +36,8 @@ bool FFFBossRecoveryTest::RunTest(const FString& Parameters)
     struct FRun
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Primary = TEXT("FF_Region_Equipment_") + Suffix;
-        const FString Recovery = TEXT("FF_Region_Equipment_Recovery_") + Suffix;
+        const FString Primary = TEXT("FF_Region_Pack_") + Suffix;
+        const FString Recovery = TEXT("FF_Region_Pack_Recovery_") + Suffix;
         const FString PrimaryA = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Primary + TEXT("_A.sav"));
         const FString PrimaryB = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (Primary + TEXT("_B.sav"));
         TArray<uint8> Original;
