@@ -193,6 +193,25 @@ void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
+bool AFFRegionSession::IsCameraZoomBlockedFor(const AFracturedFrontierCharacter& Character)
+{
+    UWorld* World = Character.GetWorld();
+    if (!World) { return false; }
+
+    for (TActorIterator<AFFRegionSession> It(World); It; ++It)
+    {
+        if (It->Player.Get() != &Character) { continue; }
+#if UE_BUILD_DEVELOPMENT
+        // The Practice selector owns input, but the fight itself uses the normal follow camera.
+        if (It->bPracticeMenu) { return true; }
+#endif
+        return It->bEquipmentMenu || It->bAtForge || It->bBuilding || It->bSpecialties
+            || It->OpenChest.IsValid() || It->OpenAnchor.IsValid() || It->bBellPending
+            || It->BossScene || It->TransitionFrame == GFrameCounter;
+    }
+    return false;
+}
+
 EFFQuickSlot AFFRegionSession::GetSwordSlot() const
 {
     // An already-equipped sword from a pre-binding inventory occupies the first main slot.

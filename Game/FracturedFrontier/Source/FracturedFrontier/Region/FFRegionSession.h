@@ -39,6 +39,9 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     bool CanUseExplorationSword() const;
 
+    // Query on wheel input only. Maps without a matching Journey session leave the camera unrestricted.
+    static bool IsCameraZoomBlockedFor(const AFracturedFrontierCharacter& Character);
+
     // Journey equipment requests run on the game thread. Empty text denotes success.
     FFFEquipmentView GetEquipmentView() const;
     FText TryAssignQuickSlot(EFFQuickSlot QuickSlot, FName ItemId, const FFFEquipmentStamp& Stamp);
@@ -60,6 +63,7 @@ private:
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
     friend class FFFRegionInventoryPlayTest;
+    friend class FFFRegionCameraZoomTest;
 #endif
     UPROPERTY(EditInstanceOnly, Category="Valley")
     TSubclassOf<UFFRegionHUD> HUDClass;
