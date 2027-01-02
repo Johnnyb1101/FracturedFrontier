@@ -24,6 +24,7 @@ class AFFPlayerState;
 class AFFWorkshopSite;
 class AFracturedFrontierCharacter;
 class UFFRegionHUD;
+class SFFRegionInventory;
 
 /** One local session for the authored valley. Gameplay starts without a combat encounter. */
 UCLASS()
@@ -37,6 +38,9 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     bool CanUseExplorationSword() const;
+
+    // Query on wheel input only. Maps without a matching Journey session leave the camera unrestricted.
+    static bool IsCameraZoomBlockedFor(const AFracturedFrontierCharacter& Character);
 
     // Journey equipment requests run on the game thread. Empty text denotes success.
     FFFEquipmentView GetEquipmentView() const;
@@ -58,6 +62,8 @@ private:
     friend class FFFRegionFollowUpPlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
+    friend class FFFRegionInventoryPlayTest;
+    friend class FFFRegionCameraZoomTest;
 #endif
     UPROPERTY(EditInstanceOnly, Category="Valley")
     TSubclassOf<UFFRegionHUD> HUDClass;
@@ -128,7 +134,7 @@ private:
     EFFQuickSlot SwordSlot = EFFQuickSlot::None;
     FGuid EquipmentGeneration;
     bool bEquipmentMenu = false;
-    FString EquipmentError;
+    TSharedPtr<SFFRegionInventory> InventoryPanel;
     TSet<FKey> ConsumedReleases;
     EFFQuickSlot GetSwordSlot() const;
     FFFEquipmentStamp EquipmentStamp() const;

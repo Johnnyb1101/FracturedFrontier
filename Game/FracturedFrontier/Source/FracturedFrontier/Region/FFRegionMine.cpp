@@ -36,8 +36,8 @@ bool AFFRegionSession::CanUseExplorationSword() const
 
 void AFFRegionSession::CombatKey(FKey Key)
 {
-    if (!bReady || BossScene || bBellPending || Mine->AwaitingTransition()
-        || !PC.IsValid() || PC->IsPaused()) { return; }
+    if (!bReady || bEquipmentMenu || TransitionFrame == GFrameCounter || BossScene || bBellPending
+        || Mine->AwaitingTransition() || !PC.IsValid() || PC->IsPaused()) { return; }
     if (Key == EKeys::RightMouseButton) { Mine->Guard(true); }
     else if (Key == EKeys::LeftMouseButton || Key == EKeys::MiddleMouseButton)
     {
