@@ -382,7 +382,7 @@ FText FFFHomestead::TryRecover(FFFInventory& Inventory, FGuid Id, int32 Revision
     {
         const FFFItemDefinition& Item = FFFInventory::GetItem(static_cast<EFFItem>(Index));
         while (Cache.Items[Index] && Items.Pack[Index] < Item.StackLimit
-            && (Items.Pack[Index] || Items.GetSlots() < FFFInventory::PackSlots)
+            && (Items.Pack[Index] || Items.GetSlots() < Items.GetPackCapacity())
             && Items.GetWeight() + Item.Weight <= FFFInventory::MaxWeight)
         {
             --Cache.Items[Index];

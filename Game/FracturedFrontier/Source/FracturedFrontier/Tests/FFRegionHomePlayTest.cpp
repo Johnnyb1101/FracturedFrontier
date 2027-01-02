@@ -31,7 +31,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Pack_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FFRegionSave::FRecord Saved;
         FFFEquipmentStamp SavedStamp;
@@ -188,6 +188,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
 
     Wait(TEXT("new home journey"), [this, Run](AFFRegionSession& Session)
     {
+        TestEqual(TEXT("A new Journey pack has 30 slots"), Session.GetEquipmentView().Inventory.GetPackCapacity(), 30);
         Run->FirstSession = &Session;
         Run->WalkSpeed = Session.Player->GetCharacterMovement()->MaxWalkSpeed;
         const auto* Combat = Session.Player->FindComponentByClass<UFFCombatComponent>();
@@ -471,6 +472,7 @@ bool FFFRegionHomePlayTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Restored inventory and crafting progress"), Items == Run->Saved.Inventory);
         TestTrue(TEXT("The restored sword is equipped"), Items.IsEquipped());
         const FFFEquipmentView Restored = Session.GetEquipmentView();
+        TestEqual(TEXT("A loaded Journey pack has 30 slots"), Restored.Inventory.GetPackCapacity(), 30);
         TestTrue(TEXT("A reload expires the drag even at the same inventory revision"),
             Run->SavedStamp.InventoryRevision == Restored.Stamp.InventoryRevision && Run->SavedStamp != Restored.Stamp);
         TestEqual(TEXT("The sword assignment survives reload"), Restored.Bindings[2], IronSwordId);

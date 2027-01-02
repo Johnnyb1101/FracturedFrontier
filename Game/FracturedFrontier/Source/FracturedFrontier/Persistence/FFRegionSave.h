@@ -42,7 +42,7 @@ namespace FFRegionSave
     };
 
     // Protected restores the usable generation read-only. Only Success acknowledges a write.
-    // Valley through Boss slots are read-only imports. Only Equipment slots accept writes.
+    // Valley through Equipment slots are read-only imports. Only Pack slots accept writes.
     EResult Load(const FString& Slot, FRecord& Out);
     EResult Save(const FString& Slot, const FRecord& Record, FManualSave* Manual = nullptr);
     // The caller checks the physical spawn location before adopting the saved identity.

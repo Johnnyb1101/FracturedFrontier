@@ -35,7 +35,7 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
     using FCheck = TFunction<bool(AFFRegionSession&, UFFCombatComponent&)>;
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Pack_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         FFRegionSave::FRecord Checkpoint;
         FFFInventory JourneyItems;
         FVector JourneyPosition = FVector::ZeroVector;
@@ -579,24 +579,21 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
         return true;
     });
 
-    Wait(TEXT("protect a drawn sword when the pack is full"), [this, IronSwordId](AFFRegionSession& Session, auto&)
+    Wait(TEXT("gather herbs and an ember while the sword is drawn"), [this, IronSwordId](AFFRegionSession& Session, auto&)
     {
         auto& Items = Session.State->EditInventory();
         const FFFEquipmentView Before = Session.GetEquipmentView();
-        TestTrue(TEXT("Fill the last two pack slots with herbs and an ember"),
+        TestTrue(TEXT("Herbs and an ember bring the pack to four stacks"),
             Items.TryGather(5, Items.GetRevision()).IsEmpty() && Items.TryGather(6, Items.GetRevision()).IsEmpty()
-            && Items.GetSlots() == FFFInventory::PackSlots);
+            && Items.GetSlots() == 4);
+        const FFFEquipmentView Gathered = Session.GetEquipmentView();
         TestFalse(TEXT("A drag expires after gathering"),
             Session.TryAssignQuickSlot(EFFQuickSlot::Main3, IronSwordId, Before.Stamp).IsEmpty());
-        const FFFEquipmentView Full = Session.GetEquipmentView();
-        TestFalse(TEXT("Clearing into a full pack is refused"),
-            Session.TryClearQuickSlot(EFFQuickSlot::Main1, Full.Stamp).IsEmpty());
         const FFFEquipmentView After = Session.GetEquipmentView();
-        TestTrue(TEXT("Failed return preserves inventory, binding, stamp and readiness"),
-            Full.Inventory == After.Inventory && Full.Stamp == After.Stamp && After.Bindings[0] == IronSwordId
+        TestTrue(TEXT("The stale assignment preserves inventory, bindings, stamp and readiness"),
+            Gathered.Inventory == After.Inventory && Gathered.Stamp == After.Stamp
+            && After.Bindings[0] == IronSwordId && After.Bindings[2].IsNone()
             && After.ActiveMain == EFFQuickSlot::Main1 && After.bDrawn);
-        TestTrue(TEXT("Store the timber to make room for the sword"),
-            Items.TryTransfer(EFFItem::Timber, 1, true, Items.GetRevision()).IsEmpty());
         return true;
     });
     Wait(TEXT("clear the active quick slot"), [this](AFFRegionSession& Session, auto&)
@@ -606,6 +603,11 @@ bool FFFPracticePlayTest::RunTest(const FString& Parameters)
             Drawn.bDrawn && Drawn.ActiveMain == EFFQuickSlot::Main1);
         TestTrue(TEXT("The active slot can be cleared while the sword is drawn"),
             Session.TryClearQuickSlot(EFFQuickSlot::Main1, Drawn.Stamp).IsEmpty());
+        const FFFEquipmentView Returned = Session.GetEquipmentView();
+        TestEqual(TEXT("The returned sword is the fifth pack stack"), Returned.Inventory.GetSlots(), 5);
+        TestEqual(TEXT("The pack contains one returned sword"), Returned.Inventory.GetCount(EFFItem::Sword), 1);
+        TestEqual(TEXT("Returning the sword preserves carried weight"),
+            Returned.Inventory.GetWeight(), Drawn.Inventory.GetWeight());
         return true;
     });
     Wait(TEXT("unequip a drawn sword"), [this](AFFRegionSession& Session, auto&)

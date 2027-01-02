@@ -162,7 +162,7 @@ bool FFFInventory::IsValid() const
     MinimumRevision += bEquipped ? 1 : ((Quality == 2 || Durability < GetMaxDurability()) ? 2 : 0);
     return SwordCount == (Quality > 0 ? 1 : 0) && GetTonicsUsed() >= 0
         && Revision >= MinimumRevision && (ClaimedNodes != 0 || Revision == 0)
-        && GetSlots() <= PackSlots && GetSlots(true) <= StashSlots && GetWeight() <= MaxWeight;
+        && GetSlots() <= GetPackCapacity() && GetSlots(true) <= StashSlots && GetWeight() <= MaxWeight;
 }
 
 bool FFFInventory::operator==(const FFFInventory& Other) const
@@ -199,7 +199,7 @@ FText FFFInventory::FinalizeChange(int32 Steps)
     {
         return LOCTEXT("InvalidState", "Inventory unavailable.");
     }
-    if (GetSlots() > PackSlots)
+    if (GetSlots() > GetPackCapacity())
     {
         return LOCTEXT("PackFull", "Pack full. Free a slot at the bench.");
     }

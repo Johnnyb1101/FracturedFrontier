@@ -30,8 +30,8 @@ bool FFFRegionPlayTest::RunTest(const FString& Parameters)
     struct FRun
     {
         const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-        const FString Slot = TEXT("FF_Region_Equipment_") + Suffix;
-        const FString RecoverySlot = TEXT("FF_Region_Equipment_Recovery_") + Suffix;
+        const FString Slot = TEXT("FF_Region_Pack_") + Suffix;
+        const FString RecoverySlot = TEXT("FF_Region_Pack_Recovery_") + Suffix;
         TWeakObjectPtr<AFFRegionSession> FirstSession;
         FGuid PlayerId;
         FGuid WorldId;

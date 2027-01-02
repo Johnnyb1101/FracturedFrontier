@@ -95,6 +95,7 @@ void AFFRegionSession::BeginPlay()
         return;
     }
 
+    State->EditInventory().EnableJourneyPack();
     HUD = CreateWidget<UFFRegionHUD>(PC.Get(), HUDClass);
     if (!ensure(HUD))
     {
@@ -776,9 +777,9 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
         const EFFQuickSlot Assigned = GetSwordSlot();
         const TCHAR* SwordName = !FFEquipment::OwnsSword(Items) ? TEXT("Empty")
             : Items.GetQuality() == 2 ? TEXT("Tempered sword") : TEXT("Iron sword");
-        View.Title = TEXT("PACK   /   Equipment");
-        View.Actions = FString::Printf(TEXT("%s    /    %s\n\n[ 1 ]   %s       [ 2 ]   Empty\n[ 3 ]   %s       [ 4 ]   Empty"),
-            SwordName, Items.IsEquipped() ? TEXT("Equipped") : TEXT("Not equipped"),
+        View.Title = FString::Printf(TEXT("PACK   /   %d of %d slots"), Items.GetSlots(), Items.GetPackCapacity());
+        View.Actions = FString::Printf(TEXT("%s    /    %s\nWeight    %d / %d\n[ 1 ]   %s       [ 2 ]   Empty\n[ 3 ]   %s       [ 4 ]   Empty"),
+            SwordName, Items.IsEquipped() ? TEXT("Equipped") : TEXT("Not equipped"), Items.GetWeight(), Items.MaxWeight,
             Assigned == EFFQuickSlot::Main1 ? SwordName : TEXT("Empty"),
             Assigned == EFFQuickSlot::Main3 ? SwordName : TEXT("Empty"));
         View.Detail = !EquipmentError.IsEmpty() ? EquipmentError : !FFEquipment::OwnsSword(Items)
@@ -911,29 +912,30 @@ FString AFFRegionSession::GetSlot(bool bRecovery) const
     {
         return Slot;
     }
-    return Slot.Replace(TEXT("FF_Region_Equipment"), TEXT("FF_Region_Equipment_Recovery"));
+    return Slot.Replace(TEXT("FF_Region_Pack"), TEXT("FF_Region_Pack_Recovery"));
 }
 
 namespace
 {
-    enum class EJourneySource { Current, Boss, EarlierLayout };
+    enum class EJourneySource { Current, SameLayout, EarlierLayout };
 
     FFRegionSave::EResult ReadJourney(const FString& SlotName, FFRegionSave::FRecord& Record, EJourneySource& Source)
     {
         using FFRegionSave::EResult;
         EResult Result = FFRegionSave::Load(SlotName, Record);
         Source = EJourneySource::Current;
-        if (Result == EResult::Missing)
-        {
-            Source = EJourneySource::Boss;
-            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Equipment"), TEXT("FF_Region_Boss")), Record);
-        }
         // Do not fall through a damaged, protected or unknown format to a much older journey.
+        for (const TCHAR* Earlier : {TEXT("FF_Region_Equipment"), TEXT("FF_Region_Boss")})
+        {
+            if (Result != EResult::Missing) { break; }
+            Source = EJourneySource::SameLayout;
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Pack"), Earlier), Record);
+        }
         for (const TCHAR* Earlier : {TEXT("FF_Region_Night"), TEXT("FF_Region_Mine"), TEXT("FF_Region_Home"), TEXT("FF_Region_Valley")})
         {
             if (Result != EResult::Missing) { break; }
             Source = EJourneySource::EarlierLayout;
-            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Equipment"), Earlier), Record);
+            Result = FFRegionSave::Load(SlotName.Replace(TEXT("FF_Region_Pack"), Earlier), Record);
         }
         return Result;
     }
@@ -1140,7 +1142,7 @@ void AFFRegionSession::LogState(const TCHAR* Event) const
 FString AFFRegionSession::DescribeState() const
 {
     const auto& Items = State->GetInventory();
-    return FString::Printf(TEXT("world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d slot=%d drawn=%d"),
+    return FString::Printf(TEXT("world=%s player=%s %s pack=%d stash=%d depleted=%d wood=%d chest=%d pieces=%d equipped=%d vigor=%.1f cleared=%d claimed=%d locker=%d ember=%d life=%d caches=%d wear=%d hp=%.0f clock=%.1f night=%d herbs=%d tonic=%d duration=%.1f text=%d choices=%d xp=%.1f quality=%d seal=%d scenes=%d slot=%d drawn=%d slots=%d/%d weight=%d/%d"),
         *WorldId.ToString(), *State->GetPersistentPlayerId().ToString(), *Player->GetActorLocation().ToString(),
         Items.GetCount(EFFItem::Ore), Items.GetCount(EFFItem::Ore, true), Items.IsClaimed(IronId),
         Items.GetCount(EFFItem::Timber), Camp->Home.GetStored(EFFItem::Ore),
@@ -1151,5 +1153,5 @@ FString AFFRegionSession::DescribeState() const
         Camp->Home.ClockSeconds, IsNight(), Items.GetCount(EFFItem::Herb), Items.GetCount(EFFItem::Tonic),
         TonicSeconds, Progress.bReadText, Progress.Choices,
         Progress.XPTenths(Progress.Awards(Items, Camp->Home)) / 10., Items.GetQuality(), Progress.bBellSeal, Progress.SeenScenes,
-        static_cast<int32>(GetSwordSlot()), bSwordDrawn);
+        static_cast<int32>(GetSwordSlot()), bSwordDrawn, Items.GetSlots(), Items.GetPackCapacity(), Items.GetWeight(), Items.MaxWeight);
 }

@@ -27,7 +27,7 @@ bool FFFRegionFollowUpPlayTest::RunTest(const FString& Parameters)
 
     struct FRun
     {
-        const FString Slot = TEXT("FF_Region_Equipment_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+        const FString Slot = TEXT("FF_Region_Pack_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
         TWeakObjectPtr<AFFRegionSession> Session;
         TWeakObjectPtr<UFFCombatComponent> Combat;
         FDelegateHandle ContactHandle;

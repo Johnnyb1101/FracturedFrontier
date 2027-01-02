@@ -118,7 +118,7 @@ private:
     TWeakObjectPtr<AFFPlayerState> State;
     TWeakObjectPtr<APlayerController> PC;
     FGuid WorldId;
-    FString Slot = TEXT("FF_Region_Equipment");
+    FString Slot = TEXT("FF_Region_Pack");
     FString Feedback;
     TArray<FKey> PendingKeys;
     float FeedbackTime = 0.f;

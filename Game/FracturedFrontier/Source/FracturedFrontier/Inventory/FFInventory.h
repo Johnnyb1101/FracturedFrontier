@@ -31,6 +31,7 @@ struct FRACTUREDFRONTIER_API FFFInventory
 public:
     static constexpr int32 NodeCount = 7;
     static constexpr int32 PackSlots = 4;
+    static constexpr int32 JourneyPackSlots = 30;
     static constexpr int32 StashSlots = 3;
     static constexpr int32 MaxWeight = 16;
 
@@ -40,11 +41,14 @@ public:
     static const FFFRecipeDefinition& GetRecipe(EFFRecipe Recipe);
 
     bool IsValid() const;
+    // Compare inventory contents across saves, independent of the current mode's capacity.
     bool operator==(const FFFInventory& Other) const;
     bool IsClaimed(int32 Node) const;
     bool IsKnown(EFFRecipe Recipe) const;
     int32 GetRevision() const { return Revision; }
     int32 GetCount(EFFItem Item, bool bStash = false) const;
+    void EnableJourneyPack() { bJourneyPack = true; }
+    int32 GetPackCapacity() const { return bJourneyPack ? JourneyPackSlots : PackSlots; }
     int32 GetSlots(bool bStash = false) const;
     int32 GetWeight() const;
     int32 GetProficiency() const { return Proficiency; }
@@ -72,6 +76,9 @@ private:
     FText CheckRequest(int32 ExpectedRevision) const;
     FText FinalizeChange(int32 Steps = 1);
     FText CommitChange(FFFInventory& Next);
+
+    // Runtime rule selected by the owning mode. Workshop and standalone Homestead keep four slots.
+    bool bJourneyPack = false;
 
     // Each item has at most one stack per container in this finite gathering loop.
     UPROPERTY(SaveGame)
