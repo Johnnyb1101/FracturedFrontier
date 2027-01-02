@@ -12,9 +12,13 @@
 #include "FracturedFrontierCharacter.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
+#include "KeyState.h"
 #include "Persistence/FFRegionSave.h"
 #include "Player/FFPlayerState.h"
 #include "Region/FFRegionHUD.h"
+#include "Region/FFRegionInventory.h"
+#include "InputKeyEventArgs.h"
 #include "Region/FFBossPresentation.h"
 #include "Region/FFRegionTablet.h"
 #include "Region/FFRegionCamp.h"
@@ -103,6 +107,7 @@ void AFFRegionSession::BeginPlay()
         return;
     }
     HUD->AddToViewport();
+    SAssignNew(InventoryPanel, SFFRegionInventory).Session(this);
     Sword->AttachToComponent(Player->GetRootComponent(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
     const FName BackBone(TEXT("spine_04"));
     if (USkeletalMeshComponent* Mesh = Player->GetMesh(); Mesh && Mesh->GetBoneIndex(BackBone) != INDEX_NONE)
@@ -161,7 +166,12 @@ void AFFRegionSession::BeginPlay()
 void AFFRegionSession::EndPlay(const EEndPlayReason::Type Reason)
 {
     FinishManualSave();
-    if (bEquipmentMenu && PC.IsValid()) { PC->SetPause(false); }
+    if (bEquipmentMenu)
+    {
+        InventoryPanel->Close();
+        if (PC.IsValid()) { PC->SetPause(false); }
+    }
+    InventoryPanel.Reset();
 #if UE_BUILD_DEVELOPMENT
     if (bPracticeMenu && PC.IsValid()) { PC->SetPause(false); }
 #endif
@@ -294,14 +304,30 @@ bool AFFRegionSession::SetEquipmentMenuOpen(bool bOpen)
     if (!IsInGameThread() || !PC.IsValid()) { return false; }
     if (bEquipmentMenu == bOpen) { return true; }
     if (bOpen && (!CanChangeEquipment() || GetNetMode() != NM_Standalone)) { return false; }
+    if (bOpen && (!InventoryPanel || !GetWorld()->GetGameViewport())) { return false; }
     PC->SetPause(bOpen);
     if (PC->IsPaused() != bOpen) { return false; }
     ConsumeHeldKeys();
     PendingKeys.Reset();
     TransitionFrame = GFrameCounter;
     bEquipmentMenu = bOpen;
-    EquipmentError.Reset();
     EquipmentGeneration = FGuid::NewGuid();
+    if (bOpen)
+    {
+        // Slate owns pointer releases until the pack closes. End any prior game press now.
+        for (const FKey& Button : {EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::MiddleMouseButton})
+        {
+            if (PC->IsInputKeyDown(Button))
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(Button, IE_Released, 0.f));
+            }
+        }
+        InventoryPanel->Open(*PC, *HUD, GetEquipmentView());
+    }
+    else
+    {
+        InventoryPanel->Close();
+    }
     Refresh();
     return true;
 }
@@ -331,15 +357,18 @@ void AFFRegionSession::EquipmentKey(FKey Key)
     }
     const EFFQuickSlot QuickSlot = QuickSlotForKey(Key);
     if (QuickSlot == EFFQuickSlot::None && Key != EKeys::BackSpace) { return; }
-    const FText Error = Key == EKeys::BackSpace ? TryClearQuickSlot(GetSwordSlot(), EquipmentStamp())
-        : TryAssignQuickSlot(QuickSlot, IronSwordId, EquipmentStamp());
-    EquipmentError = Error.ToString();
-    Refresh();
+    InventoryPanel->HandleSlot(QuickSlot);
 }
 
 void AFFRegionSession::QueueKey(FKey Key)
 {
     if (ConsumedReleases.Remove(Key) || !bReady || !PC.IsValid()) { return; }
+    // Losing viewport focus synthesizes releases. They must not close the pack or change gear.
+    if ((bEquipmentMenu || Key == EKeys::Tab) && PC->PlayerInput)
+    {
+        const FKeyState* Button = PC->PlayerInput->GetKeyState(Key);
+        if (Button && Button->bWasJustFlushed) { return; }
+    }
     if (bEquipmentMenu)
     {
         if (TransitionFrame != GFrameCounter) { EquipmentKey(Key); }
@@ -772,21 +801,7 @@ void AFFRegionSession::DescribeMenu(FFFRegionView& View)
 {
     const auto& Items = State->GetInventory();
     if (bSpecialties || Mine->IsRolling()) { return; }
-    if (bEquipmentMenu)
-    {
-        const EFFQuickSlot Assigned = GetSwordSlot();
-        const TCHAR* SwordName = !FFEquipment::OwnsSword(Items) ? TEXT("Empty")
-            : Items.GetQuality() == 2 ? TEXT("Tempered sword") : TEXT("Iron sword");
-        View.Title = FString::Printf(TEXT("PACK   /   %d of %d slots"), Items.GetSlots(), Items.GetPackCapacity());
-        View.Actions = FString::Printf(TEXT("%s    /    %s\nWeight    %d / %d\n[ 1 ]   %s       [ 2 ]   Empty\n[ 3 ]   %s       [ 4 ]   Empty"),
-            SwordName, Items.IsEquipped() ? TEXT("Equipped") : TEXT("Not equipped"), Items.GetWeight(), Items.MaxWeight,
-            Assigned == EFFQuickSlot::Main1 ? SwordName : TEXT("Empty"),
-            Assigned == EFFQuickSlot::Main3 ? SwordName : TEXT("Empty"));
-        View.Detail = !EquipmentError.IsEmpty() ? EquipmentError : !FFEquipment::OwnsSword(Items)
-            ? TEXT("Forge a sword to assign it here.") : TEXT("Assign with 1 or 3. Press it again after closing to equip.");
-        View.Footer = TEXT("Backspace   Clear assignment      Tab   Close");
-    }
-    else if (bBuilding)
+    if (bBuilding)
     {
         View.Title = FString::Printf(TEXT("BUILD   /   %s"), PieceNames[static_cast<int32>(SelectedPiece)]);
         for (int32 Id = 0; Id < FFFHomestead::PieceCount; ++Id)
@@ -876,7 +891,7 @@ void AFFRegionSession::Refresh()
 #endif
     FFFRegionView View;
     DescribeProgress(View);
-    DescribeMenu(View);
+    if (!bEquipmentMenu) { DescribeMenu(View); }
     DescribeMine(View);
     DescribeBoss(View);
     if (!bEquipmentMenu && FeedbackTime > 0.f) { View.Feedback = Feedback; }
@@ -884,7 +899,8 @@ void AFFRegionSession::Refresh()
     if (!bEquipped) { bSwordDrawn = false; }
     Mine->RefreshExplorationSword(bSwordDrawn);
     Sword->SetVisibility(bEquipped && !bSwordDrawn && !Mine->IsBusy());
-    HUD->Display(View);
+    if (bEquipmentMenu) { InventoryPanel->UpdateView(GetEquipmentView()); }
+    else { HUD->Display(View); }
 }
 
 bool AFFRegionSession::IsSafePosition(const FVector& Position, bool bRestoring) const

@@ -24,6 +24,9 @@ public class FracturedFrontier : ModuleRules
 
 		PrivateDependencyModuleNames.Add("SlateCore");
 
+		// Stage the pack icons, headings and both sword poses with the Win64 content.
+		RuntimeDependencies.Add("$(ProjectDir)/Content/FracturedFrontier/UI/Inventory/*.png", StagedFileType.UFS);
+
 		PublicIncludePaths.AddRange(new string[] {
 			"FracturedFrontier",
 			"FracturedFrontier/Variant_Platforming",

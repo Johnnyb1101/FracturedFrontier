@@ -24,6 +24,7 @@ class AFFPlayerState;
 class AFFWorkshopSite;
 class AFracturedFrontierCharacter;
 class UFFRegionHUD;
+class SFFRegionInventory;
 
 /** One local session for the authored valley. Gameplay starts without a combat encounter. */
 UCLASS()
@@ -58,6 +59,7 @@ private:
     friend class FFFRegionFollowUpPlayTest;
     friend class FFFRegionPlayTest;
     friend class FFFRegionHomePlayTest;
+    friend class FFFRegionInventoryPlayTest;
 #endif
     UPROPERTY(EditInstanceOnly, Category="Valley")
     TSubclassOf<UFFRegionHUD> HUDClass;
@@ -128,7 +130,7 @@ private:
     EFFQuickSlot SwordSlot = EFFQuickSlot::None;
     FGuid EquipmentGeneration;
     bool bEquipmentMenu = false;
-    FString EquipmentError;
+    TSharedPtr<SFFRegionInventory> InventoryPanel;
     TSet<FKey> ConsumedReleases;
     EFFQuickSlot GetSwordSlot() const;
     FFFEquipmentStamp EquipmentStamp() const;
